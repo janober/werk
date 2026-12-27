@@ -234,6 +234,10 @@ export const local = (): LocalApi | undefined => {
   return raw.capabilities?.local ? raw : undefined;
 };
 
+/** The server's folder for workspaces, when workspaces there can be folders inside it (typed as paths); undefined elsewhere. */
+export const serverFolders = (): string | undefined =>
+  bridgeApi().capabilities?.serverFolders || undefined;
+
 const LEGACY_PREVIEW_PREFIX = `${LEGACY_PREVIEW_SCHEME}://`;
 const PREVIEW_PREFIX = `${PREVIEW_SCHEME}://`;
 

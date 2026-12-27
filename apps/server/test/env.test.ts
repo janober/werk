@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -112,4 +112,37 @@ test('Dockerfile ENV defaults allow Cloud Run PORT, N8N_LOOP_*, and N8N_WERK_* o
   });
 
   assert.equal(explicitLoopPort.port, 5000);
+});
+
+test("readConfig takes N8N_WERK_FOLDERS as a real, existing folder, on one person's server only", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'n8n-werk-folders-'));
+
+  try {
+    const root = join(dir, 'workspaces');
+    mkdirSync(root);
+    const key = {N8N_WERK_SECRET_KEY: 'k'};
+
+    assert.equal(readConfig(key).foldersRoot, undefined);
+    assert.equal(
+      readConfig({...key, N8N_WERK_FOLDERS: root}).foldersRoot,
+      realpathSync(root),
+    );
+
+    assert.throws(
+      () => readConfig({...key, N8N_WERK_FOLDERS: join(dir, 'missing')}),
+      /must be an existing folder/,
+    );
+
+    assert.throws(
+      () =>
+        readConfig({
+          ...key,
+          N8N_WERK_FOLDERS: root,
+          N8N_WERK_DATABASE_URL: 'postgres://x',
+        }),
+      /one person's server/,
+    );
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 });
