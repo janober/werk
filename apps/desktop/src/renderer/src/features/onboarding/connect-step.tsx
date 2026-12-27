@@ -26,7 +26,7 @@ import {Alert, AlertDescription} from '@/components/ui/alert';
 import {ChatGptManualSignInFields} from '@/features/settings/chatgpt-manual-sign-in';
 import {ProviderAvatar} from '@/features/settings/provider-avatar';
 import type {ManualChatGptPending} from '@/features/settings/use-chatgpt-manual-sign-in';
-import {local} from '@/lib/host';
+import {local, subscriptionSignIn} from '@/lib/host';
 import {moveTabFocus} from '@/lib/tab-keys';
 import {cn} from '@/lib/utils';
 
@@ -195,11 +195,11 @@ export function ConnectStep({
 
   const placeholder = keyPlaceholder(provider);
   const isBifrost = provider === BIFROST;
-  const isSubscriptionProvider =
-    provider === 'openai' || (Boolean(local()) && provider === 'anthropic');
+  const signIn = subscriptionSignIn(provider);
+  const isSubscriptionProvider = signIn !== null;
 
   const useSubscription = isSubscriptionProvider && authMode === 'subscription';
-  const useManualChatGpt = useSubscription && provider === 'openai' && !local();
+  const useManualChatGpt = useSubscription && signIn === 'callback-url';
   const hasDetectedClaude =
     useSubscription &&
     provider === 'anthropic' &&

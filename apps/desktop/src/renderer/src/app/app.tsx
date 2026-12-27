@@ -282,6 +282,7 @@ import {
 import {useLatest, useStableCallback} from '@/lib/hooks';
 import {
   host,
+  subscriptionSignIn,
   local as localApi,
   NEW_THREAD_EVENT,
   OPEN_BOARD_EVENT,
@@ -3417,16 +3418,20 @@ export function App() {
       ? (subscriptionLabel(threadCredential) ?? undefined)
       : undefined;
 
-  const desktopApi = localApi();
+  /** Whether Reconnect signs in from here (a pasted callback URL signs in from Settings instead). */
+  const canReconnect =
+    threadSubProvider !== null &&
+    subscriptionSignIn(threadSubProvider) === 'host';
+
   const keyFix = threadModel
     ? {
         provider: threadModel.providerName,
         subscriptionLabel: threadSubLabel,
         reconnectSubscription:
-          threadSubProvider && threadCredential && desktopApi
+          threadSubProvider && threadCredential && canReconnect
             ? async () => {
                 setSettings(
-                  await desktopApi.signInSubscription(
+                  await host.signInSubscription(
                     threadSubProvider,
                     threadCredential.id,
                   ),
@@ -3440,8 +3445,8 @@ export function App() {
               }
             : undefined,
         cancelSubscriptionReconnect:
-          threadSubProvider && desktopApi
-            ? () => desktopApi.cancelSubscriptionSignIn(threadSubProvider)
+          threadSubProvider && canReconnect
+            ? () => host.cancelSubscriptionSignIn(threadSubProvider)
             : undefined,
         openSettings: () => {
           setSettingsTab('models');
@@ -3461,10 +3466,10 @@ export function App() {
   const sessionKeyFix = keyFix && {
     ...keyFix,
     reconnectSubscription:
-      threadSubProvider && threadCredential && desktopApi
+      threadSubProvider && threadCredential && canReconnect
         ? async () => {
             setSettings(
-              await desktopApi.signInSubscription(
+              await host.signInSubscription(
                 threadSubProvider,
                 threadCredential.id,
               ),

@@ -107,9 +107,6 @@ const LOCAL_ONLY_INVOKES = [
   'accountStorageUsage',
   'accountOptimizeStorage',
   'syncGhToken',
-  'subscriptionCliStatus',
-  'signInSubscription',
-  'cancelSubscriptionSignIn',
   'voiceMicStatus',
   'voiceRequestMicPermission',
   'contextMenuAction',
@@ -157,6 +154,11 @@ export type LocalPushName = (typeof LOCAL_ONLY_PUSHES)[number];
 export interface HostCapabilities {
   /** The host runs on the machine the user sits at, so `local-only` calls work. */
   local: boolean;
+  /**
+   * A remote host on a machine of the user's own (one person's server): sign-ins made there, such as Claude Code's, are
+   * theirs to use. A local host always is.
+   */
+  ownMachine?: boolean;
 }
 
 const localInvokes: ReadonlySet<string> = new Set(LOCAL_ONLY_INVOKES);

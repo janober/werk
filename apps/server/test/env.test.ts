@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
-import {readConfig} from '../src/env.ts';
+import {readConfig, serverEnv} from '../src/env.ts';
 
 test('readConfig prefers N8N_WERK_* and falls back to legacy N8N_LOOP_* and ROKURA_*', () => {
   const fromWerk = readConfig({
@@ -112,4 +112,17 @@ test('Dockerfile ENV defaults allow Cloud Run PORT, N8N_LOOP_*, and N8N_WERK_* o
   });
 
   assert.equal(explicitLoopPort.port, 5000);
+});
+
+test("serverEnv marks one person's server as their own machine, but not an accounts server", () => {
+  const config = {
+    dataDir: '/tmp/werk-env-test',
+    secretKey: Buffer.alloc(32, 1).toString('base64'),
+  };
+
+  assert.equal(serverEnv(config).ownMachine, true);
+  assert.equal(
+    serverEnv(config, undefined, undefined, 'acct_1').ownMachine,
+    false,
+  );
 });

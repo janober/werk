@@ -37,7 +37,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
-import {host, local} from '@/lib/host';
+import {host, local, subscriptionSignIn} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {capitalize} from '@/lib/model-format';
 import {cn} from '@/lib/utils';
@@ -125,10 +125,8 @@ export function AddCredentialDialog({
       if (active) setProviders(list);
     });
 
-    const desktopApi = local();
-
-    if (desktopApi) {
-      void desktopApi
+    if (subscriptionSignIn('anthropic') === 'host') {
+      void host
         .subscriptionCliStatus('anthropic')
         .then(status => {
           if (!active) return;
@@ -153,14 +151,13 @@ export function AddCredentialDialog({
   const custom = providerId === CUSTOM;
   const isBifrost = providerId === BIFROST;
   const isLocal = isLocalProviderId(providerId);
-  const isSubscriptionProvider =
-    providerId === 'openai' || (Boolean(local()) && providerId === 'anthropic');
+  const isSubscriptionProvider = subscriptionSignIn(providerId) !== null;
 
   const useSubscription =
     isSubscriptionProvider && subscriptionAuth === 'subscription';
 
   const useManualChatGpt =
-    useSubscription && providerId === 'openai' && !local();
+    useSubscription && subscriptionSignIn(providerId) === 'callback-url';
 
   const manual = useChatGptManualSignIn({
     onConnected: next => {

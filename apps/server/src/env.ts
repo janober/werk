@@ -226,6 +226,8 @@ export function serverEnv(
     sandboxes: botOnlySandboxes(config.dataDir),
     cloudProvider,
     cloudOnly: true,
+    // One person's server runs on their own machine; an accounts server's belongs to no one account.
+    ownMachine: !accountId,
     accountId,
     mcpOAuthCallback,
     ...(telemetry ? {telemetry} : {}),

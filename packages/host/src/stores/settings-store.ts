@@ -74,7 +74,7 @@ import {isTelemetryDisabledByEnv} from '@n8n-werk/telemetry';
 
 import {FileDocuments} from '../data/file-documents';
 import type {DocumentStore} from '../data/storage';
-import type {HostEnv} from '../env';
+import {type HostEnv, onOwnMachine} from '../env';
 import {hostId} from '../host-id';
 
 /** Providers that always show up in Settings so their key can be added before any model is. */
@@ -293,6 +293,7 @@ export class SettingsStore {
   private readonly flagDefaults: HostEnv['featureFlags'];
   private readonly cloudManaged: boolean;
   private readonly cloudOnly: boolean;
+  private readonly ownMachine: boolean;
   private readonly dataDir: string;
   private readonly installHostId: string;
 
@@ -311,7 +312,12 @@ export class SettingsStore {
   private constructor(
     env: Pick<
       HostEnv,
-      'dataDir' | 'cipher' | 'featureFlags' | 'cloudProvider' | 'cloudOnly'
+      | 'dataDir'
+      | 'cipher'
+      | 'featureFlags'
+      | 'cloudProvider'
+      | 'cloudOnly'
+      | 'ownMachine'
     >,
     docs?: DocumentStore,
   ) {
@@ -320,6 +326,7 @@ export class SettingsStore {
     this.flagDefaults = env.featureFlags;
     this.cloudManaged = Boolean(env.cloudProvider || env.cloudOnly);
     this.cloudOnly = Boolean(env.cloudOnly);
+    this.ownMachine = onOwnMachine(env);
     this.dataDir = env.dataDir;
     this.installHostId = hostId(env.dataDir);
     this.data = {...DEFAULTS, credentials: [], models: []};
@@ -328,7 +335,12 @@ export class SettingsStore {
   static async open(
     env: Pick<
       HostEnv,
-      'dataDir' | 'cipher' | 'featureFlags' | 'cloudProvider' | 'cloudOnly'
+      | 'dataDir'
+      | 'cipher'
+      | 'featureFlags'
+      | 'cloudProvider'
+      | 'cloudOnly'
+      | 'ownMachine'
     >,
     docs?: DocumentStore,
   ): Promise<SettingsStore> {
@@ -1024,7 +1036,7 @@ export class SettingsStore {
     return id ? this.modelIndex().get(id) : undefined;
   }
 
-  /** True when `model` can actually be called from this host (filters out other-host / cloudOnly local subscriptions). */
+  /** True when `model` can actually be called from this host (filters out Claude subscriptions from another host, or on a host whose machine isn't its user's own). */
   isModelUsable(model: ModelConfig | undefined): boolean {
     if (!model) return false;
     const credential = this.data.credentials.find(
@@ -1595,7 +1607,7 @@ export class SettingsStore {
 
   private isLocalSubscriptionUsable(credential: StoredCredential): boolean {
     if (credential.authKind !== 'claude-subscription') return true;
-    if (this.cloudOnly) return false;
+    if (!this.ownMachine) return false;
 
     if (credential.hostId && credential.hostId !== this.installHostId) {
       return false;
