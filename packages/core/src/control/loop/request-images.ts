@@ -11,7 +11,7 @@ import {
 import {modelView} from '../../intelligence/memory/index.ts';
 import type {ModelHarness} from '../../intelligence/models/harness/harness.ts';
 import {contextOverflow, refusalLimits} from './errors.ts';
-import {imageRefusal, namedFile} from './refusal.ts';
+import {namedFile, refusedKind} from './refusal.ts';
 import type {SessionOptions} from './session-options.ts';
 
 /** Times one step is made again after the provider refused its images, each time with fewer; the last with none. */
@@ -33,6 +33,8 @@ interface ImagesHost {
 export class RequestImages {
   /** What the last request carried, so a refusal can be met with less. */
   lastSent = {images: 0, bytes: 0};
+  /** How many of `lastSent.images` were PDFs. */
+  private pdfsSent = 0;
   /** The longest side among the images of the last request, in pixels. */
   private longestSent = 0;
   /** Limits the provider named, by model; shared by a host's threads through `opts.learnedLimits`. */
@@ -41,8 +43,8 @@ export class RequestImages {
   private turnLimits: Partial<ImageLimits> = {};
   /** Files the provider refused by name, by id: left out from then on. */
   private readonly refused = new Set<string>();
-  /** The provider refused the images without saying which: this turn goes on without any. */
-  private allRefused = false;
+  /** What the provider refused without saying which one: this turn goes on without any images, or any PDFs. */
+  private refusedKinds: {images?: boolean; pdfs?: boolean} = {};
 
   constructor(private readonly host: ImagesHost) {
     this.learned = host.opts.learnedLimits ?? new Map();
@@ -50,7 +52,7 @@ export class RequestImages {
 
   startTurn(): void {
     this.turnLimits = {};
-    this.allRefused = false;
+    this.refusedKinds = {};
   }
 
   /**
@@ -90,26 +92,28 @@ export class RequestImages {
       read,
       this.limits,
       this.host.opts.modelInputs,
-      this.allRefused ? 'all' : this.refused,
+      {ids: this.refused, ...this.refusedKinds},
     );
 
     this.lastSent = fitted.sent;
+    this.pdfsSent = fitted.pdfs;
     this.longestSent = fitted.longest;
 
     return fitted.messages;
   }
 
   /**
-   * After the provider refused a request with images: works out from what it said which to leave out, and returns
+   * After the provider refused a request with images or PDFs: works out from what it said which to leave out, and returns
    * whether the request made again would differ. A limit on an image's size is kept for the model; a file it points to
-   * is left out on its own; too much in all is met with less. Only when it blames an image without saying which, or the
-   * tries run out, does the turn go on without any.
+   * is left out on its own; too much in all is met with less. Only when it blames an image or a PDF without saying
+   * which does the turn go on without any of that kind, and without either once the tries run out.
    */
   async leaveOutRefused(err: unknown, retries: number): Promise<boolean> {
-    const aboutImages = imageRefusal(err);
+    const kind = refusedKind(err);
+    const lastTry = retries >= MAX_IMAGE_RETRIES - 1;
 
-    if (retries < MAX_IMAGE_RETRIES - 1) {
-      if (aboutImages && this.learnEdge(err)) return true;
+    if (!lastTry) {
+      if (kind === 'image' && this.learnEdge(err)) return true;
       if (await this.leaveOutNamed(err)) return true;
     }
 
@@ -120,10 +124,15 @@ export class RequestImages {
       return true;
     }
 
-    if (!aboutImages || this.allRefused) return false;
-    this.allRefused = true;
+    if (!kind) return false;
+    const pdfs = this.pdfsSent;
+    const images = this.lastSent.images - pdfs;
+    // A gateway may turn a PDF into images, or call an image a file: with none of the kind it blames, it's the other.
+    const blamed = kind === 'pdf' ? pdfs > 0 : images === 0;
+    if (lastTry || !blamed) this.refusedKinds.images = true;
+    if (lastTry || blamed) this.refusedKinds.pdfs = true;
 
-    return true;
+    return images + pdfs > 0;
   }
 
   private get known(): Partial<ImageLimits> {

@@ -1,13 +1,15 @@
 import {type LanguageModel, type ModelMessage, streamText} from 'ai';
 
+import {contextOverflow, streamedError} from '../../control/loop/errors.ts';
 import {
   capToolResultOutputs,
   closeUnansweredCalls,
   dropSignedThinking,
   MAX_SEND_TOOL_RESULT_CHARS,
 } from '../../control/loop/history.ts';
-import {imageRefusal} from '../../control/loop/refusal.ts';
+import {refusedKind} from '../../control/loop/refusal.ts';
 import {ROLE} from '../../shared/constants.ts';
+import {errorMessage} from '../../shared/errors.ts';
 import {withTimeout} from '../../shared/signal.ts';
 import {wellFormedDeep} from '../../shared/text.ts';
 import {
@@ -97,7 +99,7 @@ export async function streamBtwAnswer(opts: {
   // Resolve `rokura-attachment:` refs before harness transforms (e.g. moveToolMedia) and SDK serialization.
   // Without a reader, drop all refs to text notes so raw refs never reach the AI SDK's base64/URL loaders.
   const request = async (refused?: RefusedFiles) => {
-    const {messages: fitted} = opts.readAttachment
+    const {messages: fitted, sent} = opts.readAttachment
       ? await fitImages(
           base,
           opts.readAttachment,
@@ -112,12 +114,14 @@ export async function streamBtwAnswer(opts: {
           opts.modelInputs,
         );
 
-    return wellFormedDeep(
+    const messages = wellFormedDeep(
       capToolResultOutputs(
         opts.harness ? opts.harness.messages(fitted, call) : fitted,
         MAX_SEND_TOOL_RESULT_CHARS,
       ),
     );
+
+    return {messages, files: sent.images};
   };
 
   const providerOptions = opts.harness
@@ -126,6 +130,8 @@ export async function streamBtwAnswer(opts: {
 
   const timeoutMs =
     subscriptionKindOf(opts.model) === 'claude-cli' ? 180_000 : 60_000;
+
+  let written = '';
 
   const answer = async (messages: ModelMessage[]) => {
     const result = streamText({
@@ -137,16 +143,13 @@ export async function streamBtwAnswer(opts: {
       abortSignal: withTimeout(opts.abortSignal, timeoutMs),
     });
 
-    let written = '';
-
     for await (const part of result.fullStream) {
       if (part.type === 'text-delta') {
         written += part.text;
         opts.onDelta(part.text);
       } else if (part.type === 'error') {
-        throw part.error instanceof Error
-          ? part.error
-          : new Error(String(part.error));
+        const error = streamedError(part.error);
+        throw error instanceof Error ? error : new Error(errorMessage(error));
       }
     }
 
@@ -154,13 +157,16 @@ export async function streamBtwAnswer(opts: {
   };
 
   return withUsage({feature: 'btw'}, async () => {
-    try {
-      return await answer(await request());
-    } catch (err) {
-      // Refused before a word was written, over an image the thread itself may already do without.
-      if (!imageRefusal(err)) throw err;
+    const {messages, files} = await request();
 
-      return answer(await request('all'));
+    try {
+      return await answer(messages);
+    } catch (err) {
+      // Refused over a file the thread itself may already do without. Not once words were shown: they'd come twice.
+      if (written || !files || !(refusedKind(err) || contextOverflow(err)))
+        throw err;
+
+      return answer((await request({images: true, pdfs: true})).messages);
     }
   });
 }

@@ -13,7 +13,7 @@ import {errorMessage} from '../../shared/errors.ts';
 import type {ToolNamespace} from '../capabilities/tools/tool-catalog.ts';
 import type {ContextBudget} from './context-budget.ts';
 import {sleepAbortable} from './empty-reply.ts';
-import {ModelCallError, staleThinking} from './errors.ts';
+import {ModelCallError, staleThinking, streamedError} from './errors.ts';
 import {
   capToolResultOutputs,
   MAX_SDK_TOOL_RESULT_CHARS,
@@ -512,7 +512,7 @@ export async function runModelStep(
         }
 
         case 'error':
-          streamError ??= part.error;
+          streamError ??= streamedError(part.error);
           break;
       }
 

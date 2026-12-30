@@ -111,8 +111,12 @@ type LoadedFile =
   | {bytes: Uint8Array; mediaType: string; longest: number}
   | {why: string; again?: string};
 
-/** Files the provider refused, by id, or every image, when it didn't say which. */
-export type RefusedFiles = ReadonlySet<string> | 'all';
+/** What the provider refused: files by id, or every image or PDF when it didn't say which. */
+export interface RefusedFiles {
+  ids?: ReadonlySet<string>;
+  images?: boolean;
+  pdfs?: boolean;
+}
 
 /** Reads one file a request refers to, and checks that the model and its provider take it. */
 async function loadFile(
@@ -130,7 +134,7 @@ async function loadFile(
   if (mediaType === 'application/pdf' && !inputs.pdf)
     return {why: "is left out: this model doesn't take PDFs"};
 
-  if (refused === 'all' ? image : refused?.has(id))
+  if (refused?.ids?.has(id) || (image ? refused?.images : refused?.pdfs))
     return {
       why: "is left out: the model's provider refused it",
       again: 'If you need to see it, look at a smaller or converted copy.',
@@ -242,6 +246,8 @@ export interface FittedImages {
   messages: ModelMessage[];
   /** What it carries. */
   sent: {images: number; bytes: number};
+  /** How many of `sent.images` are PDFs. */
+  pdfs: number;
   /** The longest side among its images, in pixels. */
   longest: number;
   /** How many images were left out to fit the limits on all of them together. */
@@ -295,6 +301,7 @@ export async function fitImages(
       images: sent.length,
       bytes: sent.reduce((n, f) => n + f.bytes.length, 0),
     },
+    pdfs: sent.filter(f => !IMAGE_TYPES.has(f.mediaType)).length,
     longest: Math.max(0, ...sent.map(f => f.longest)),
     leftOut: drop,
   };

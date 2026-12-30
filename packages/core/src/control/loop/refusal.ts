@@ -33,6 +33,8 @@ const SETTING =
 const IMAGE = /\bimages?\b|\bimage_url\b|\binput_image\b/i;
 /** What gateways answer 404 when no provider of the model takes images, unlike a model that isn't there. */
 const NO_IMAGE_INPUT = /\bsupports? images?\b|\bimage input\b/i;
+const PDF = /\bpdfs?\b/i;
+const DOCUMENT = /\b(?:documents?|files?|input_file|file_(?:data|url|id))\b/i;
 const FILE = /\b(?:images?|pdfs?|documents?|files?|media)\b|image_url|input_/i;
 
 /** The AI SDK's own refusals to turn the conversation into a request, which it repeats for as long as it's unchanged. */
@@ -63,17 +65,18 @@ function paramOf(err: APICallError): string | undefined {
 }
 
 /**
- * Whether the provider refused the request over an image in it: one it can't read, one too large, or any at all, when
- * the model takes none.
+ * The kind of file the provider refused the request over: one it can't read, one too large, or any at all, when the
+ * model takes none. Undefined when it was about something else.
  */
-export function imageRefusal(err: unknown): boolean {
-  if (safetyPolicyError(err)) return false;
-  if (imageDecodeError(err)) return true;
+export function refusedKind(err: unknown): 'image' | 'pdf' | undefined {
+  if (safetyPolicyError(err)) return undefined;
+  if (imageDecodeError(err)) return 'image';
   const e = unwrap(err);
-  if (!APICallError.isInstance(e)) return false;
+  if (!APICallError.isInstance(e)) return undefined;
   const said = `${paramOf(e) ?? ''} ${refusalText(e)}`;
-  if (e.statusCode === 404) return NO_IMAGE_INPUT.test(said);
-  if (!REFUSED.has(e.statusCode ?? 0)) return false;
+  if (e.statusCode === 404)
+    return NO_IMAGE_INPUT.test(said) ? 'image' : undefined;
+  if (!REFUSED.has(e.statusCode ?? 0)) return undefined;
   const message = messageOf(e);
   // A tool or a model can have "image" in its name.
   if (
@@ -81,9 +84,14 @@ export function imageRefusal(err: unknown): boolean {
     OTHER_PATH.test(`${paramOf(e) ?? ''}:`) ||
     ACCOUNT.test(message)
   )
-    return false;
+    return undefined;
 
-  return IMAGE.test(said);
+  if (PDF.test(message)) return 'pdf';
+  if (IMAGE.test(said)) return 'image';
+
+  return PDF.test(said) || DOCUMENT.test(`${paramOf(e) ?? ''} ${message}`)
+    ? 'pdf'
+    : undefined;
 }
 
 interface NamedPart {

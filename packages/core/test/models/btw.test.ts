@@ -512,4 +512,8 @@ test('a side question refused over an image is asked again without images, once'
 
   assert.equal((await ask(image, true)).prompts.length, 2);
   assert.equal((await ask(refused('Bad Request'))).prompts.length, 1);
+  assert.equal(
+    (await ask(refused('Request too large'))).result,
+    'A login screen.',
+  );
 });

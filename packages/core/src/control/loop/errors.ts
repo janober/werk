@@ -1,4 +1,4 @@
-import {APICallError, RetryError} from 'ai';
+import {APICallError, RetryError, StreamProviderError} from 'ai';
 
 import {errorMessage} from '../../shared/errors.ts';
 import {safetyPolicyError} from './safety.ts';
@@ -12,6 +12,37 @@ export function errorSource(err: unknown): 'sandbox' | 'safety' | undefined {
   if (safetyPolicyError(err)) return 'safety';
 
   return undefined;
+}
+
+/** What providers call a refused request when they give it no status: "invalid_request_error", "bad_request". */
+const REQUEST_ERROR = /\binvalid_|\bbad_request|\bcontext_length/i;
+
+/**
+ * An error a provider sent inside a reply it had already answered 200, as the error response it stands for, so it's
+ * retried, recovered from and explained like one. Gateways do this for whatever the provider behind them refuses. One
+ * that doesn't say what kind it is stays as it was.
+ */
+export function streamedError(err: unknown): unknown {
+  if (!StreamProviderError.isInstance(err)) return err;
+  const {message, type, code, isRetryable} = err;
+  const statusCode =
+    err.statusCode ??
+    (REQUEST_ERROR.test(`${type ?? ''} ${code ?? ''}`) ? 400 : undefined);
+
+  if (statusCode === undefined) return err;
+  const data = err.data as {error?: unknown; param?: unknown} | undefined;
+  const {param} = (data?.error ?? data ?? {}) as {param?: unknown};
+
+  return new APICallError({
+    message,
+    url: '',
+    requestBodyValues: {},
+    statusCode,
+    responseBody: errorMessage(data),
+    isRetryable,
+    data: {error: {message, type, code, param}},
+    cause: err,
+  });
 }
 
 /**
@@ -32,8 +63,8 @@ export function staleThinking(err: unknown): boolean {
   }
 
   const text = APICallError.isInstance(err)
-    ? `${providerMessage(err)} ${err.responseBody ?? ''}`
-    : errorMessage(err);
+    ? refusalText(err)
+    : errorMessage(err).slice(0, MAX_ERROR_TEXT);
 
   if (
     /thinking/i.test(text) &&
@@ -69,9 +100,7 @@ export function imageDecodeError(err: unknown): boolean {
   const data = err.data as {error?: {code?: unknown}} | undefined;
   if (data?.error?.code === 'image_decode_failed') return true;
 
-  return IMAGE_DECODE_ERROR.test(
-    `${providerMessage(err)} ${err.responseBody ?? ''}`,
-  );
+  return IMAGE_DECODE_ERROR.test(refusalText(err));
 }
 
 export function contextOverflow(err: unknown): boolean {
@@ -84,7 +113,7 @@ export function contextOverflow(err: unknown): boolean {
 
   return (
     (err.statusCode === undefined || err.statusCode < 500) &&
-    OVERFLOW.test(`${providerMessage(err)} ${err.responseBody ?? ''}`)
+    OVERFLOW.test(refusalText(err))
   );
 }
 

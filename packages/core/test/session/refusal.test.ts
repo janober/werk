@@ -2,13 +2,18 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import type {CoreEvent} from '@n8n-werk/protocol';
-import {APICallError, type ModelMessage} from 'ai';
-import {MockLanguageModelV4} from 'ai/test';
+import {APICallError, type ModelMessage, StreamProviderError} from 'ai';
+import {MockLanguageModelV4, simulateReadableStream} from 'ai/test';
 
-import {refusalLimits} from '../../src/control/loop/errors.ts';
+import {
+  contextOverflow,
+  refusalLimits,
+  staleThinking,
+  streamedError,
+} from '../../src/control/loop/errors.ts';
 import {
   historyRefusal,
-  imageRefusal,
+  refusedKind,
   namedFile,
 } from '../../src/control/loop/refusal.ts';
 import {Session} from '../../src/index.ts';
@@ -136,17 +141,17 @@ test('namedFile finds the file a refusal points to in the request that was sent'
   );
 });
 
-test('imageRefusal knows refusals about images, whatever the reason', () => {
+test('refusedKind knows refusals about images, whatever the reason', () => {
   assert.equal(
-    imageRefusal(
+    refusedKind(
       refusal('No endpoints found that support image input', {status: 404}),
     ),
-    true,
+    'image',
   );
 
-  assert.equal(imageRefusal(refusal('image exceeds 5 MB maximum')), true);
-  assert.equal(imageRefusal(refusal('Bad Request')), false);
-  assert.equal(imageRefusal(refusal('image broke', {status: 500})), false);
+  assert.equal(refusedKind(refusal('image exceeds 5 MB maximum')), 'image');
+  assert.equal(refusedKind(refusal('Bad Request')), undefined);
+  assert.equal(refusedKind(refusal('image broke', {status: 500})), undefined);
 
   // "image" in the name of a tool or a model.
   for (const other of [
@@ -154,7 +159,7 @@ test('imageRefusal knows refusals about images, whatever the reason', () => {
     refusal('Invalid schema for image tool', {param: 'tools[2].parameters'}),
     refusal('model gpt-image-9 not found', {status: 404}),
   ])
-    assert.equal(imageRefusal(other), false, other.message);
+    assert.equal(refusedKind(other), undefined, other.message);
 });
 
 test('a refusal about something beside a file never blames the file', () => {
@@ -194,10 +199,14 @@ test('a huge error is read quickly', () => {
     `image ${'max '.repeat(100_000)}`,
     `image ${'9'.repeat(400_000)}`,
     `messages.1${'.a'.repeat(200_000)}`,
+    'reasoning_details '.repeat(20_000),
   ]) {
     const err = refusal(text, {body: conversation});
+    staleThinking(err);
+    staleThinking(new Error(text));
+    contextOverflow(err);
     refusalLimits(err);
-    imageRefusal(err);
+    refusedKind(err);
     namedFile(err);
     historyRefusal(err);
   }
@@ -329,3 +338,134 @@ test('a refusal about something else never condenses the conversation', async ()
   assert.equal(thread.summaries(), 0);
   assert.doesNotMatch(done.error ?? '', /edit an earlier message/);
 });
+
+test('refusedKind tells a PDF from an image, and a file it does not name from neither', () => {
+  for (const said of [
+    'The PDF specified is password protected.',
+    'A maximum of 100 PDF pages may be provided.',
+    'Invalid file data: unsupported file',
+  ])
+    assert.equal(refusedKind(refusal(said)), 'pdf', said);
+
+  assert.equal(refusedKind(refusal('tools.0.pdf_reader: invalid')), undefined);
+});
+
+const inReply = (error: {
+  message: string;
+  type?: string;
+  code?: string | number;
+  statusCode?: number;
+}) => new StreamProviderError({isRetryable: false, data: error, ...error});
+
+test('an error sent inside a reply is read like the error response it stands for', () => {
+  // By its status, or by its kind when it has none.
+  for (const error of [
+    inReply({message: 'Could not process image', statusCode: 400}),
+    inReply({
+      message: 'Could not process image',
+      type: 'invalid_request_error',
+    }),
+  ])
+    assert.equal(refusedKind(streamedError(error)), 'image');
+
+  assert.equal(
+    contextOverflow(
+      streamedError(
+        inReply({message: 'Too long', code: 'context_length_exceeded'}),
+      ),
+    ),
+    true,
+  );
+
+  // Nothing says what this is, and these aren't the provider's.
+  const unknown = inReply({message: 'Could not process image'});
+  assert.equal(streamedError(unknown), unknown);
+  const socket = new Error('terminated');
+  assert.equal(streamedError(socket), socket);
+  assert.equal(streamedError('text'), 'text');
+});
+
+/** A thread whose first message attached a file, on a provider that answers `refuse` for as long as it's sent. */
+function withFile(mediaType: string, refuse: () => unknown) {
+  const events: CoreEvent[] = [];
+  const sentFile: boolean[] = [];
+  const bytes = mediaType.startsWith('image/')
+    ? Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        'base64',
+      )
+    : Buffer.from('%PDF-1.4');
+
+  const session = new Session({
+    model: new MockLanguageModelV4({
+      doStream: async ({prompt}) => {
+        const has = JSON.stringify(prompt).includes('"type":"file"');
+        sentFile.push(has);
+        if (!has) return textStep('ok');
+        const error = refuse();
+        if (error instanceof APICallError) throw error;
+
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              {type: 'stream-start', warnings: []},
+              {type: 'error', error},
+            ],
+          }),
+        };
+      },
+    }),
+    sandbox: tempSandbox().sandbox,
+    retryBackoffMs: [0],
+    readAttachment: async () => bytes,
+    modelInputs: {image: true, pdf: true},
+    onEvent: e => events.push(e),
+  });
+
+  return {
+    sentFile,
+    send: async (text: string, attach = false) => {
+      await session.handle({
+        type: 'session.message',
+        text,
+        ...(attach && {
+          attachments: [{id: 'f', name: 'f', mediaType, size: bytes.length}],
+        }),
+      });
+
+      const done = events.findLast(e => e.type === 'turn.finished');
+      assert.ok(done?.type === 'turn.finished');
+
+      return done;
+    },
+  };
+}
+
+for (const [name, mediaType, refuse] of [
+  [
+    'a PDF it cannot read',
+    'application/pdf',
+    () => refusal('The PDF specified is password protected.'),
+  ],
+  [
+    'an image, called a file',
+    'image/png',
+    () => refusal('Invalid file data: unsupported file'),
+  ],
+  [
+    'an image, inside a reply',
+    'image/png',
+    () => ({code: 400, message: 'Could not process image'}),
+  ],
+  [
+    'a PDF, inside a reply',
+    'application/pdf',
+    () => ({type: 'invalid_request_error', message: 'The PDF was not valid.'}),
+  ],
+] as const)
+  test(`a thread goes on after the provider refuses ${name}`, async () => {
+    const thread = withFile(mediaType, refuse);
+    assert.equal((await thread.send('look', true)).status, 'completed');
+    assert.deepEqual(thread.sentFile, [true, false]);
+    assert.equal((await thread.send('still there?')).status, 'completed');
+  });

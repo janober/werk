@@ -13,7 +13,7 @@ import {
   toolFromDef,
 } from '../../src/control/capabilities/tools/define-tool.ts';
 import {contextOverflow, refusalLimits} from '../../src/control/loop/errors.ts';
-import {historyRefusal, imageRefusal} from '../../src/control/loop/refusal.ts';
+import {historyRefusal, refusedKind} from '../../src/control/loop/refusal.ts';
 import {Session, type Tool} from '../../src/index.ts';
 import {
   countAttachmentRefs,
@@ -285,7 +285,7 @@ const TOO_MANY_PIXELS =
 
 test("a refusal for an image's dimensions is about an image, not the length of the conversation", () => {
   const err = dimensionRefusal({});
-  assert.equal(imageRefusal(err), true);
+  assert.equal(refusedKind(err), 'image');
   assert.equal(contextOverflow(err), false);
   assert.equal(historyRefusal(err) !== undefined, true);
 });
@@ -506,7 +506,7 @@ test('images left out on their own take no room from those that can be sent', as
     fn,
     {images: 50, bytes: 2000},
     undefined,
-    new Set(['f1.png']),
+    {ids: new Set(['f1.png'])},
   );
 
   assert.deepEqual(fitted.sent, {images: 2, bytes: 2000});
