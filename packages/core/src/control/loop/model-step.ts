@@ -28,8 +28,8 @@ import {
   MODEL_SILENCE_TIMEOUT_MS,
 } from './model-retry.ts';
 import {modelWait} from './model-wait.ts';
-import {MAX_IMAGE_RETRIES} from './refusal.ts';
 import {createRepairToolCall} from './repair-tool-call.ts';
+import {MAX_IMAGE_RETRIES} from './request-images.ts';
 import {isSafetyFinishReason} from './safety.ts';
 import type {SessionOptions} from './session-options.ts';
 import type {PendingCall} from './tool-runner.ts';
@@ -107,7 +107,7 @@ export interface ModelStepResult {
 
 interface ModelStepState {
   lastCallAt: number | undefined;
-  lastSent: {images: number; bytes: number; edge?: number};
+  readonly lastSent: {images: number; bytes: number};
   writing: boolean;
 }
 

@@ -11,6 +11,7 @@ import {
   type MemoryItem,
   memoryLabel,
   type memorySummary,
+  resumeReason,
 } from './memory-summary';
 
 /**
@@ -174,11 +175,7 @@ export function MemoryChip({
               {resumes.map((r, i) => (
                 <tr key={r.id} className="border-t border-hairline-soft">
                   <td className="py-1">{i + 1}</td>
-                  {!allFull && (
-                    <td className="py-1">
-                      {r.limit ? 'context full' : 'cache expired'}
-                    </td>
-                  )}
+                  {!allFull && <td className="py-1">{resumeReason(r)}</td>}
                   <td className="py-1 text-right">
                     {r.tokensAfter === undefined ? (
                       '–'

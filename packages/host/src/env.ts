@@ -1,6 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import {extname} from 'node:path';
 
+import type {ImageType} from '@n8n-werk/core';
 import type {FeatureFlagId} from '@n8n-werk/protocol';
 import type {CloudProvider, SandboxFactory} from '@n8n-werk/sandbox';
 import type {TelemetryClient} from '@n8n-werk/telemetry';
@@ -103,13 +104,6 @@ export interface BrowserControl {
   screenshot(): Promise<Buffer | null>;
 }
 
-/** The image formats models take. */
-export type ImageMediaType =
-  | 'image/png'
-  | 'image/jpeg'
-  | 'image/gif'
-  | 'image/webp';
-
 /**
  * Image work for attachments. The desktop app uses Electron's `nativeImage`, which only main has, so in the server
  * process each call goes to main over the bridge; `passthroughImages` does none.
@@ -123,9 +117,9 @@ export interface ImageCodec {
    */
   downscale(
     bytes: Buffer,
-    mediaType: ImageMediaType,
+    mediaType: ImageType,
     fit: {edge: number; maxBytes: number},
-  ): Promise<{bytes: Buffer; mediaType: ImageMediaType}>;
+  ): Promise<{bytes: Buffer; mediaType: ImageType}>;
   /** A data URL of the image at a file, fitted within `edge` when given, or null when it isn't an image it can read. */
   dataUrl(file: string, edge?: number): Promise<string | null>;
 }

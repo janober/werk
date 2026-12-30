@@ -5,29 +5,35 @@ import {
   imageDecodeError,
   ModelCallError,
   providerMessage,
+  refusalText,
 } from './errors.ts';
 import {safetyPolicyError} from './safety.ts';
 
-/**
- * Times one step is made again after the provider refused its images, each time without what the refusal was about. The
- * last goes without any, so an image never keeps a thread from being answered.
- */
-export const MAX_IMAGE_RETRIES = 4;
-
 /** Statuses a provider refuses a request's contents with, as opposed to the key, the rate or the provider itself. */
-const REFUSED = new Set([400, 413, 422]);
-/** Those, and what gateways answer when no provider of the model takes images. */
-const IMAGE_REFUSED = new Set([...REFUSED, 404, 415]);
+const REFUSED = new Set([400, 413, 415, 422]);
 
 /** Where in the request a provider says the problem is, once `[3]` is written `.3`: "messages.60.content.0.image". */
-const CONVERSATION_PATH = /\b(messages|input|contents)\.(\d+)((?:\.\w+)*)/;
+const CONVERSATION_PATH =
+  /\b(messages|input|contents)\.(\d{1,6})((?:\.\w{1,40}){0,20})/;
+/** The same as an error's `param`, which may name the whole conversation. */
+const CONVERSATION_PARAM = /^(?:messages|input|contents)\b/;
 /** How a refusal starts when it's about another part of the request, which no change to the conversation can fix. */
 const OTHER_PATH =
-  /^(?:tools|functions|system|model|max_(?:output_|completion_)?tokens|temperature|top_[pk]|thinking|reasoning|output_config|tool_choice|metadata)(?:\.[\w.]+)?\s*:/i;
+  /^(?:tools|functions|system|model|max_(?:output_|completion_)?tokens|temperature|top_[pk]|thinking|reasoning|output_config|tool_choice|metadata)\b[\w.[\]]{0,200}\s?:/i;
 
-/** Refusals some providers answer 400 for that are about the account or the model's name. */
-const SETUP =
-  /credit balance|billing|insufficient (?:credits|funds|quota)|api key|(?:valid|unknown|invalid) model|model\b.{0,80}\b(?:not found|does not exist)/i;
+/**
+ * Refusals some providers answer 400 for that are about the account, the model's name or a setting. Not every one there
+ * is: those missed are tried as something in the history once, and that is taken back when it doesn't help.
+ */
+const ACCOUNT =
+  /credit balance|billing|insufficient (?:credits|funds|quota)|api key|\borganization\b|user location|(?:valid|unknown|invalid) model|\bmodel\b.{0,80}\b(?:not found|does not exist)/i;
+const SETTING =
+  /unsupported (?:parameter|value)|['"`]\w{1,60}['"`] (?:does not support|is not supported)/i;
+
+const IMAGE = /\bimages?\b|\bimage_url\b|\binput_image\b/i;
+/** What gateways answer 404 when no provider of the model takes images, unlike a model that isn't there. */
+const NO_IMAGE_INPUT = /\bsupports? images?\b|\bimage input\b/i;
+const FILE = /\b(?:images?|pdfs?|documents?|files?|media)\b|image_url|input_/i;
 
 /** The AI SDK's own refusals to turn the conversation into a request, which it repeats for as long as it's unchanged. */
 const PROMPT_ERRORS = new Set([
@@ -45,6 +51,9 @@ function unwrap(err: unknown): unknown {
   return RetryError.isInstance(err) ? err.lastError : err;
 }
 
+/** The provider's message, no more of it than could say what's wrong. */
+const messageOf = (err: APICallError) => providerMessage(err).slice(0, 2_000);
+
 /** The request field an OpenAI-style error names, e.g. `messages[3].content[1].image_url`. */
 function paramOf(err: APICallError): string | undefined {
   const param = (err.data as {error?: {param?: unknown}} | undefined)?.error
@@ -61,76 +70,94 @@ export function imageRefusal(err: unknown): boolean {
   if (safetyPolicyError(err)) return false;
   if (imageDecodeError(err)) return true;
   const e = unwrap(err);
-  if (!APICallError.isInstance(e) || !IMAGE_REFUSED.has(e.statusCode ?? 0))
+  if (!APICallError.isInstance(e)) return false;
+  const said = `${paramOf(e) ?? ''} ${refusalText(e)}`;
+  if (e.statusCode === 404) return NO_IMAGE_INPUT.test(said);
+  if (!REFUSED.has(e.statusCode ?? 0)) return false;
+  const message = messageOf(e);
+  // A tool or a model can have "image" in its name.
+  if (
+    OTHER_PATH.test(message) ||
+    OTHER_PATH.test(`${paramOf(e) ?? ''}:`) ||
+    ACCOUNT.test(message)
+  )
     return false;
 
-  return /image/i.test(
-    `${providerMessage(e)} ${paramOf(e) ?? ''} ${e.responseBody ?? ''}`,
-  );
+  return IMAGE.test(said);
 }
 
-/** The part of the conversation a refusal names, as it was sent, with everything it's inside of, innermost first. */
-function namedPart(
-  err: APICallError,
-): {trail: unknown[]; latest: boolean} | undefined {
+interface NamedPart {
+  /** The part named and everything it's inside of, innermost first; empty when the request has no such part. */
+  trail: unknown[];
+  /** Whether it's in the newest message. */
+  latest: boolean;
+}
+
+const fieldOf = (value: unknown, key: string): unknown =>
+  value && typeof value === 'object' && Object.hasOwn(value, key)
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
+
+/** The part of the conversation a refusal names, as it was sent. */
+function namedPart(err: APICallError): NamedPart | undefined {
   // Only the provider's own words: a path a gateway passes on is one into the request it made of ours.
   const path = CONVERSATION_PATH.exec(
-    `${providerMessage(err)} ${paramOf(err) ?? ''}`.replace(
-      /\.?\[(\d+)\]/g,
+    `${paramOf(err) ?? ''} ${messageOf(err)}`.replace(
+      /\.?\[(\d{1,6})\]/g,
       '.$1',
     ),
   );
 
   if (!path) return undefined;
-  const body = err.requestBodyValues as Record<string, unknown> | undefined;
-  const list = body?.[path[1]!];
-  const index = Number(path[2]);
-  if (!Array.isArray(list) || list[index] === undefined)
-    return {trail: [], latest: false};
-  const trail: unknown[] = [list[index]];
+  const [, field = '', index = '', rest = ''] = path;
+  const list = fieldOf(err.requestBodyValues, field);
+  const message = Array.isArray(list) ? list[Number(index)] : undefined;
+  if (message === undefined) return {trail: [], latest: false};
+  const latest = Number(index) === (list as unknown[]).length - 1;
+  const trail: unknown[] = [message];
 
-  for (const key of path[3]!.split('.').filter(Boolean)) {
-    const at = trail[0];
-    const next =
-      at && typeof at === 'object'
-        ? (at as Record<string, unknown>)[key]
-        : undefined;
-
+  for (const key of rest.split('.').filter(Boolean)) {
+    const next = fieldOf(trail[0], key);
     if (next !== undefined) trail.unshift(next);
-    // Anthropic also names the kind of each part on the way (`content.0.image.source`), which isn't a field.
-    else if (/^\d+$/.test(key)) break;
+    // Anthropic also names the kind of each part on the way (`content.0.image.source`), which isn't a field. Anything
+    // else that isn't there means the path is into another request than the one sent.
+    else if (fieldOf(trail[0], 'type') !== key) return {trail: [], latest};
   }
 
-  return {trail, latest: index === list.length - 1};
+  return {trail, latest};
 }
 
-/** The base64 data anywhere in a part of a request, without a data URL's prefix. */
-function base64In(value: unknown): string[] {
+/** The base64 of every file in a part of a request, as Anthropic and Google (`data`) and OpenAI (data URLs) take them. */
+function filesIn(value: unknown, key?: string): string[] {
   if (typeof value === 'string') {
-    const data = value.replace(/^data:[\w.+-]+\/[\w.+-]+;base64,/, '');
+    const url = /^data:[^,]{0,100};base64,/.exec(value);
+    if (url) return [value.slice(url[0].length)];
 
-    return data.length >= 32 && /^[A-Za-z0-9+/]{32}/.test(data) ? [data] : [];
+    return key === 'data' && value ? [value] : [];
   }
 
   return value && typeof value === 'object'
-    ? Object.values(value).flatMap(base64In)
+    ? Object.entries(value).flatMap(([k, v]) => filesIn(v, k))
     : [];
 }
 
 /**
- * The bytes of the one file the refusal names, as they were sent. Undefined when it names none, or something with
- * several files in it.
+ * The bytes of the one file the refusal names, as they were sent. Undefined when it names none, something with several
+ * files in it, or a part that isn't a file, however close to one.
  */
 export function namedFile(err: unknown): Buffer | undefined {
   if (safetyPolicyError(err)) return undefined;
   const e = unwrap(err);
   if (!APICallError.isInstance(e) || !REFUSED.has(e.statusCode ?? 0))
     return undefined;
+  if (!FILE.test(`${paramOf(e) ?? ''} ${messageOf(e)}`)) return undefined;
 
   for (const part of namedPart(e)?.trail ?? []) {
-    const found = base64In(part);
-    if (found.length === 1) return Buffer.from(found[0]!, 'base64');
-    if (found.length > 1) return undefined;
+    const [file, ...others] = filesIn(part);
+    if (file !== undefined)
+      return others.length ? undefined : Buffer.from(file, 'base64');
+    // A text or a tool call: a file beside it isn't what was refused.
+    if (typeof fieldOf(part, 'type') === 'string') return undefined;
   }
 
   return undefined;
@@ -149,13 +176,12 @@ export function historyRefusal(
   if (e instanceof Error && PROMPT_ERRORS.has(e.name)) return 'history';
   if (!APICallError.isInstance(e) || !REFUSED.has(e.statusCode ?? 0))
     return undefined;
-  const said = providerMessage(e);
-  if (SETUP.test(said)) return undefined;
   const named = namedPart(e);
   if (named) return named.latest ? 'unclear' : 'history';
+  const message = messageOf(e);
+  if ([OTHER_PATH, ACCOUNT, SETTING].some(other => other.test(message)))
+    return undefined;
   const param = paramOf(e);
-  if (param)
-    return /^(?:messages|input|contents)\b/.test(param) ? 'unclear' : undefined;
 
-  return OTHER_PATH.test(said) ? undefined : 'unclear';
+  return param && !CONVERSATION_PARAM.test(param) ? undefined : 'unclear';
 }

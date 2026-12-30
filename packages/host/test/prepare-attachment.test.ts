@@ -39,6 +39,15 @@ test('a GIF or WebP within the edge is kept as it is, so it stays animated', asy
   }
 });
 
+test('a GIF too heavy for any provider is fitted, though small enough in pixels', async () => {
+  const small = await canvas(400, 300).gif().toBuffer();
+  // Bytes after a GIF's end are ignored, so this is as heavy as an hour of animation.
+  const data = Buffer.concat([small, Buffer.alloc(4_000_000)]);
+  const out = await prepare('a.gif', 'image/gif', data);
+  assert.equal(out.mediaType, 'image/png');
+  assert.ok(out.bytes.length < 400 * 1024, `${out.bytes.length} bytes`);
+});
+
 test('a photo turned by its EXIF note stays upright once fitted', async () => {
   const data = await canvas(3000, 2000)
     .jpeg()

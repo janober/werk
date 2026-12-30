@@ -107,16 +107,25 @@ const IMAGES_LIMIT =
 
 /**
  * The longest side of an image the provider names as its limit: Anthropic's "image dimensions exceed max allowed size
- * for many-image requests: 3000 pixels".
+ * for many-image requests: 3000 pixels". Every repeat is bounded, so a long error can't make it slow.
  */
 const EDGE_LIMIT =
-  /(?:max(?:imum)?|exceeds?|limit|at most|up to|(?:more|larger|greater) than)\b[^\d]*(\d+)(?:\s*[x×]\s*(\d+))?\s*(?:px|pixels?)\b/i;
+  /(?:\bmax(?:imum)?|\bexceeds?|\blimit|\bat most|\bup to|\bthan|>)[^\d>]{0,80}(\d{1,6})(?:\s{0,2}[x×]\s{0,2}(\d{1,6}))?\s{0,2}(?:px|pixels?)\b/gi;
 
 /** No provider's limit is this low: a number under it was about something else. */
 const MIN_EDGE_LIMIT = 256;
 
 /** Numbers that measure an image, so are never a number of images. */
-const MEASURES = /\d+(?:\s*[x×]\s*\d+)?\s*(?:px|pixels?|bytes)\b/gi;
+const MEASURES =
+  /\b\d{1,12}(?:\s{0,2}[x×]\s{0,2}\d{1,12})?\s{0,2}(?:px|pixels?|bytes)\b/gi;
+
+/** How much of an error is read for what it says: a gateway may answer with a whole page. */
+const MAX_ERROR_TEXT = 8_000;
+
+/** What the provider said, its message first, then the response around it. */
+export function refusalText(err: APICallError): string {
+  return `${providerMessage(err).slice(0, MAX_ERROR_TEXT)} ${(err.responseBody ?? '').slice(0, MAX_ERROR_TEXT)}`;
+}
 
 /**
  * The limits a provider named when it refused a request for its images, with a tenth taken off the bytes for what its
@@ -131,7 +140,7 @@ export function refusalLimits(err: unknown): {
   if (err instanceof ModelCallError) err = err.cause;
   if (RetryError.isInstance(err)) err = err.lastError;
   if (!APICallError.isInstance(err)) return {};
-  const said = `${providerMessage(err)} ${err.responseBody ?? ''}`;
+  const said = refusalText(err);
   const limits: {images?: number; bytes?: number; edge?: number} = {};
   const size = BYTES_LIMIT.exec(said);
   if (size?.[1] && size[2])
@@ -148,13 +157,12 @@ export function refusalLimits(err: unknown): {
 
     if (count?.[1] && Number(count[1]) > 0) limits.images = Number(count[1]);
 
-    const side = EDGE_LIMIT.exec(said);
-    const edge = Math.min(
-      Number(side?.[1] ?? Infinity),
-      Number(side?.[2] ?? Infinity),
-    );
+    // The smallest: some name the image's own size too ("3220 pixels > 3000 pixels").
+    const edges = [...said.matchAll(EDGE_LIMIT)]
+      .flatMap(([, width, height]) => [Number(width), Number(height ?? width)])
+      .filter(edge => edge >= MIN_EDGE_LIMIT);
 
-    if (edge >= MIN_EDGE_LIMIT && edge < Infinity) limits.edge = edge;
+    if (edges.length) limits.edge = Math.min(...edges);
   }
 
   return limits;

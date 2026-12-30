@@ -6,6 +6,7 @@ import {
   dropSignedThinking,
   MAX_SEND_TOOL_RESULT_CHARS,
 } from '../../control/loop/history.ts';
+import {imageRefusal} from '../../control/loop/refusal.ts';
 import {ROLE} from '../../shared/constants.ts';
 import {withTimeout} from '../../shared/signal.ts';
 import {wellFormedDeep} from '../../shared/text.ts';
@@ -15,6 +16,7 @@ import {
   DEFAULT_MAX_IMAGES,
   fitImages,
   type ModelInputs,
+  type RefusedFiles,
 } from '../attachments.ts';
 import {modelView} from '../memory/index.ts';
 import type {ModelHarness} from './harness/harness.ts';
@@ -85,17 +87,6 @@ export async function streamBtwAnswer(opts: {
     ? opts.harness.imageLimits(defaultLimits)
     : defaultLimits;
 
-  // Resolve `rokura-attachment:` refs before harness transforms (e.g. moveToolMedia) and SDK serialization.
-  // Without a reader, drop all refs to text notes so raw refs never reach the AI SDK's base64/URL loaders.
-  const {messages: fitted} = opts.readAttachment
-    ? await fitImages(base, opts.readAttachment, limits, opts.modelInputs)
-    : await fitImages(
-        base,
-        UNAVAILABLE_ATTACHMENT,
-        {images: 0, bytes: 0},
-        opts.modelInputs,
-      );
-
   const call = {
     sessionId: opts.cacheKey ?? 'btw',
     cacheKey: opts.cacheKey ?? 'btw',
@@ -103,12 +94,31 @@ export async function streamBtwAnswer(opts: {
     oneShot: true,
   };
 
-  const transformed = wellFormedDeep(
-    capToolResultOutputs(
-      opts.harness ? opts.harness.messages(fitted, call) : fitted,
-      MAX_SEND_TOOL_RESULT_CHARS,
-    ),
-  );
+  // Resolve `rokura-attachment:` refs before harness transforms (e.g. moveToolMedia) and SDK serialization.
+  // Without a reader, drop all refs to text notes so raw refs never reach the AI SDK's base64/URL loaders.
+  const request = async (refused?: RefusedFiles) => {
+    const {messages: fitted} = opts.readAttachment
+      ? await fitImages(
+          base,
+          opts.readAttachment,
+          limits,
+          opts.modelInputs,
+          refused,
+        )
+      : await fitImages(
+          base,
+          UNAVAILABLE_ATTACHMENT,
+          {images: 0, bytes: 0},
+          opts.modelInputs,
+        );
+
+    return wellFormedDeep(
+      capToolResultOutputs(
+        opts.harness ? opts.harness.messages(fitted, call) : fitted,
+        MAX_SEND_TOOL_RESULT_CHARS,
+      ),
+    );
+  };
 
   const providerOptions = opts.harness
     ? opts.harness.request({...opts.providerOptions}, call)
@@ -117,12 +127,12 @@ export async function streamBtwAnswer(opts: {
   const timeoutMs =
     subscriptionKindOf(opts.model) === 'claude-cli' ? 180_000 : 60_000;
 
-  return withUsage({feature: 'btw'}, async () => {
+  const answer = async (messages: ModelMessage[]) => {
     const result = streamText({
       model: opts.model,
       providerOptions,
       system: BTW_SYSTEM,
-      messages: transformed,
+      messages,
       maxOutputTokens: 2048,
       abortSignal: withTimeout(opts.abortSignal, timeoutMs),
     });
@@ -141,5 +151,16 @@ export async function streamBtwAnswer(opts: {
     }
 
     return written;
+  };
+
+  return withUsage({feature: 'btw'}, async () => {
+    try {
+      return await answer(await request());
+    } catch (err) {
+      // Refused before a word was written, over an image the thread itself may already do without.
+      if (!imageRefusal(err)) throw err;
+
+      return answer(await request('all'));
+    }
   });
 }

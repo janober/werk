@@ -21,7 +21,11 @@ import {
   withObservation,
   withResume,
 } from '../../intelligence/memory/index.ts';
-import {turnStarts} from '../../intelligence/memory/marks.ts';
+import {
+  marksOf,
+  turnStarts,
+  withoutResume,
+} from '../../intelligence/memory/marks.ts';
 import type {
   MemoryPolicy,
   ModelHarness,
@@ -322,7 +326,11 @@ export class MemoryScheduler {
    * (observations were brought up to date for it), `crowded` when it takes most of it; see `crowded`. Caching the
    * shorter conversation once costs less than sending the long one with every step of the turn.
    */
-  async resume(turnStart: number, full?: 'over' | 'crowded'): Promise<boolean> {
+  async resume(
+    turnStart: number,
+    full?: 'over' | 'crowded',
+    refused = false,
+  ): Promise<boolean> {
     const memory = this.settings;
     if (!memory) return false;
     const {messages, budget, opts} = this.host;
@@ -394,7 +402,7 @@ export class MemoryScheduler {
     this.host.emit({
       type: 'memory.updated',
       phase: 'resumed',
-      ...(full && {reason: 'limit' as const}),
+      ...(refused ? {refused} : full && {reason: 'limit' as const}),
       tokensBefore,
       tokensAfter: found.observation.tokens,
     });
@@ -638,8 +646,8 @@ export class MemoryScheduler {
    * Recovery when a provider rejects a request for context overflow despite the budget estimate: forces a
    * full observation (no verbatim tail) and resumes from it, either mid-turn or at the turn boundary. Returns whether
    * the conversation was shortened so the caller can retry the step once. Not when the turn just continued from
-   * observations: with little added since, covering that wouldn't make it fit. With `refused`, the provider rejected
-   * something in the conversation rather than its size, so however little there is to cover may be what's wrong.
+   * observations: with little added since, covering that wouldn't make it fit. With `refused` (see
+   * `recoverFromRefusal`), however little there is to cover may be what's wrong.
    */
   async recoverFromOverflow(
     turnStart: number,
@@ -651,7 +659,7 @@ export class MemoryScheduler {
 
     if (this.observing) {
       await this.observing;
-      if (await this.continueMidTurn(turnStart)) return true;
+      if (await this.continueMidTurn(turnStart, refused)) return true;
     }
 
     const last = messages.length;
@@ -670,16 +678,46 @@ export class MemoryScheduler {
       this.observe(true, this.midTurnCovers(turnStart, true), false, true);
       await this.observing;
 
-      return this.continueMidTurn(turnStart);
+      return this.continueMidTurn(turnStart, refused);
     }
 
     if (turnStart > 0) {
       await this.condense(turnStart);
 
-      return this.resume(turnStart, 'over');
+      return this.resume(turnStart, 'over', refused);
     }
 
     return false;
+  }
+
+  /**
+   * Recovery when a provider refuses something the conversation holds, whatever its size: continues from observations,
+   * which are plain text, as after an overflow. Returns how to take that back, for when the provider refuses the
+   * shorter conversation too and the agent lost detail for nothing; undefined when it couldn't.
+   */
+  async recoverFromRefusal(
+    turnStart: number,
+  ): Promise<(() => void) | undefined> {
+    const {messages, budget} = this.host;
+    const resumes = messages.map(m => marksOf(m).resume);
+    budget.unmeasure();
+    if (!(await this.recoverFromOverflow(turnStart, true))) return undefined;
+
+    return () => {
+      const changed = messages.flatMap((m, i) =>
+        marksOf(m).resume?.from === resumes[i]?.from ? [] : [i],
+      );
+
+      for (const i of changed)
+        messages[i] = resumes[i]
+          ? withResume(messages[i]!, resumes[i])
+          : withoutResume(messages[i]!);
+
+      if (changed[0] === undefined) return;
+      this.host.changedFrom(changed[0]);
+      this.host.checkpoint();
+      budget.unmeasure();
+    };
   }
 
   /**
@@ -744,7 +782,10 @@ export class MemoryScheduler {
    * Continues the running turn from the newest observation, when it covers part of this turn that the model is still
    * sent in full: the model gets the observations, then the steps after them. Returns whether it did.
    */
-  private async continueMidTurn(turnStart: number): Promise<boolean> {
+  private async continueMidTurn(
+    turnStart: number,
+    refused = false,
+  ): Promise<boolean> {
     const {messages, budget, opts} = this.host;
     const found = latestObservation(messages);
     if (!found) return false;
@@ -785,7 +826,7 @@ export class MemoryScheduler {
     this.host.emit({
       type: 'memory.updated',
       phase: 'resumed',
-      reason: 'limit',
+      ...(refused ? {refused} : {reason: 'limit' as const}),
       midTurn: true,
       tokensBefore,
       tokensAfter: budget.nextRequestTokens(),

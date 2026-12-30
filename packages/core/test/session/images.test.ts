@@ -269,6 +269,14 @@ test('refusalLimits reads the limits a provider names, less a tenth of the bytes
     ),
     {edge: 2048},
   );
+
+  // The image's own size, named beside the limit, isn't the limit.
+  assert.equal(
+    refusalLimits(
+      apiError(400, 'image dimensions exceed limit: 3220 pixels > 3000 pixels'),
+    ).edge,
+    3000,
+  );
 });
 
 /** Anthropic's own words, from the refusal that left a thread stuck. */
@@ -385,7 +393,7 @@ test('a thread with an oversized image recovers at the next message, wherever th
 
     assert.ok(
       texts(thread.prompts[1]!).includes(
-        `[An image is left out: it is 2080x3220 pixels, and the model takes at most 3000 on the longest side. It came from read_file {"path":"frame-${at}.png"}. Call it again if you need to see it.]`,
+        `[An image this tool returned is left out: it is 2080x3220 pixels, and the model takes at most 3000 on the longest side. It came from read_file {"path":"frame-${at}.png"}. Call it again if you need to see it.]`,
       ),
     );
 
@@ -427,7 +435,15 @@ test('an image a refusal points to is left out on its own, though no limit is na
     return dimensionRefusal(
       {
         messages: images.map(b => ({
-          content: [{source: {data: Buffer.from(b).toString('base64')}}],
+          content: [
+            {
+              type: 'image',
+              source: {
+                type: 'base64',
+                data: Buffer.from(b).toString('base64'),
+              },
+            },
+          ],
         })),
       },
       `messages.${at}.content.0.image.source.base64: Unprocessable image`,
@@ -458,14 +474,43 @@ test('an image refusal that repeats goes on without images, then ends with the e
   assert.equal(finished(recovering.events)?.status, 'completed');
   assert.deepEqual(
     recovering.sent.map(images => images.length),
-    [2, 2, 0],
+    [2, 0],
   );
 
   const failing = savedThread(files, () => dimensionRefusal({}));
   await failing.session.handle({type: 'session.message', text: 'go on'});
-  assert.equal(failing.sent.length, 3);
+  assert.equal(failing.sent.length, 2);
   assert.equal(finished(failing.events)?.status, 'failed');
   assert.match(finished(failing.events)?.error ?? '', /3000 pixels/);
+});
+
+test('a size limit that no image sent is over is never kept for other threads', async () => {
+  const learnedLimits: NonNullable<
+    ConstructorParameters<typeof Session>[0]['learnedLimits']
+  > = new Map();
+
+  const {session, events} = snapSession(
+    call => (call === 2 ? dimensionRefusal({}) : textStep('ok')),
+    {learnedLimits},
+  );
+
+  await session.handle({type: 'session.message', text: 'look'});
+  assert.equal(finished(events)?.status, 'completed');
+  assert.equal(learnedLimits.size, 0);
+});
+
+test('images left out on their own take no room from those that can be sent', async () => {
+  const {fn} = reader(1000);
+  const fitted = await fitImages(
+    shots(3),
+    fn,
+    {images: 50, bytes: 2000},
+    undefined,
+    new Set(['f1.png']),
+  );
+
+  assert.deepEqual(fitted.sent, {images: 2, bytes: 2000});
+  assert.equal(fitted.leftOut, 0);
 });
 
 test('images attached before switching to a model that takes none become notes', async () => {

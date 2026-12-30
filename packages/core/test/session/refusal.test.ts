@@ -5,12 +5,14 @@ import type {CoreEvent} from '@n8n-werk/protocol';
 import {APICallError, type ModelMessage} from 'ai';
 import {MockLanguageModelV4} from 'ai/test';
 
+import {refusalLimits} from '../../src/control/loop/errors.ts';
 import {
   historyRefusal,
   imageRefusal,
   namedFile,
 } from '../../src/control/loop/refusal.ts';
 import {Session} from '../../src/index.ts';
+import {marksOf} from '../../src/intelligence/memory/marks.ts';
 import {tempSandbox, textStep} from '../helpers.ts';
 
 function refusal(
@@ -65,6 +67,10 @@ test('historyRefusal tells what the conversation holds from every other refusal'
     refusal('max_tokens: 99999 > 8192'),
     refusal('Your credit balance is too low to access the API'),
     refusal('foo/bar is not a valid model ID'),
+    refusal('Unsupported parameter: reasoning_effort'),
+    refusal("'temperature' does not support 0.2 with this model"),
+    refusal('User location is not supported for the API use.'),
+    refusal('This organization has been disabled.'),
     refusal('Invalid API key', {status: 401}),
     refusal('Rate limited', {status: 429}),
     refusal('Overloaded', {status: 529}),
@@ -83,8 +89,14 @@ test('namedFile finds the file a refusal points to in the request that was sent'
         role: 'user',
         content: [
           {type: 'text', text: 'see'},
-          {type: 'image', source: {data: file(1).toString('base64')}},
-          {type: 'image', source: {data: file(2).toString('base64')}},
+          {
+            type: 'image',
+            source: {type: 'base64', data: file(1).toString('base64')},
+          },
+          {
+            type: 'image',
+            source: {type: 'base64', data: file(2).toString('base64')},
+          },
         ],
       },
     ],
@@ -135,6 +147,62 @@ test('imageRefusal knows refusals about images, whatever the reason', () => {
   assert.equal(imageRefusal(refusal('image exceeds 5 MB maximum')), true);
   assert.equal(imageRefusal(refusal('Bad Request')), false);
   assert.equal(imageRefusal(refusal('image broke', {status: 500})), false);
+
+  // "image" in the name of a tool or a model.
+  for (const other of [
+    refusal('tools.3.custom.name: generate_image is invalid'),
+    refusal('Invalid schema for image tool', {param: 'tools[2].parameters'}),
+    refusal('model gpt-image-9 not found', {status: 404}),
+  ])
+    assert.equal(imageRefusal(other), false, other.message);
+});
+
+test('a refusal about something beside a file never blames the file', () => {
+  const image = {
+    type: 'image',
+    source: {type: 'base64', data: Buffer.alloc(60, 9).toString('base64')},
+  };
+
+  const at = (path: string, content: unknown[]) =>
+    namedFile(refusal(`${path}: bad file`, {body: {messages: [{content}]}}));
+
+  // Another kind of part than the one sent there: the path is into another request.
+  assert.equal(at('messages.0.content.0.tool_use.id', [image]), undefined);
+  assert.equal(
+    at('messages.0.content.0.text', [{type: 'text', text: 'hi'}, image]),
+    undefined,
+  );
+
+  // Long text that could pass for base64 isn't a file.
+  assert.deepEqual(
+    at('messages.0.content.0.tool_result', [
+      {
+        type: 'tool_result',
+        content: [{type: 'text', text: 'a'.repeat(64)}, image],
+      },
+    ]),
+    Buffer.alloc(60, 9),
+  );
+
+  assert.equal(at('messages.0.content.__proto__', [image]), undefined);
+});
+
+test('a huge error is read quickly', () => {
+  const started = Date.now();
+
+  for (const text of [
+    `image ${'max '.repeat(100_000)}`,
+    `image ${'9'.repeat(400_000)}`,
+    `messages.1${'.a'.repeat(200_000)}`,
+  ]) {
+    const err = refusal(text, {body: conversation});
+    refusalLimits(err);
+    imageRefusal(err);
+    namedFile(err);
+    historyRefusal(err);
+  }
+
+  assert.ok(Date.now() - started < 1_000, `${Date.now() - started}ms`);
 });
 
 const BAD = 'POISON';
@@ -229,8 +297,15 @@ test('a conversation refused whatever is sent ends with what the user can do, wi
   assert.equal(thread.prompts.length, 2);
   const second = await thread.send('again');
   assert.equal(second.status, 'failed');
+  // What the observations replaced wasn't it, so the conversation is sent in full again.
+  assert.match(thread.prompts.at(-1)!, /earlier question/);
+  assert.equal(
+    thread.session.history.some(m => marksOf(m).resume),
+    false,
+  );
+
   assert.match(second.error ?? '', /String should match pattern/);
-  assert.match(second.error ?? '', /Edit an earlier message/);
+  assert.match(second.error ?? '', /edit an earlier message/);
   assert.ok(thread.prompts.length <= 4, `${thread.prompts.length} calls`);
 });
 
@@ -240,7 +315,7 @@ test('without memory, a refused conversation still says how to get past it', asy
   await thread.send('hello');
   const done = await thread.send('again');
   assert.equal(thread.prompts.length, 2);
-  assert.match(done.error ?? '', /Edit an earlier message/);
+  assert.match(done.error ?? '', /edit an earlier message/);
 });
 
 test('a refusal about something else never condenses the conversation', async () => {
@@ -252,5 +327,5 @@ test('a refusal about something else never condenses the conversation', async ()
   const done = await thread.send('again');
   assert.equal(done.status, 'failed');
   assert.equal(thread.summaries(), 0);
-  assert.doesNotMatch(done.error ?? '', /Edit an earlier message/);
+  assert.doesNotMatch(done.error ?? '', /edit an earlier message/);
 });

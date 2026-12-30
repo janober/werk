@@ -106,116 +106,106 @@ export function toolImageOutput(
   };
 }
 
-/**
- * The messages with attachment references replaced by their bytes. Unchanged messages are reused. Images in tool
- * results reach a model that doesn't take images as a note instead, e.g. after the thread switched models.
- */
-async function resolveAttachments(
-  messages: readonly ModelMessage[],
+/** A stored file as a request takes it, or why it's left out and what the agent can do about that. */
+type LoadedFile =
+  | {bytes: Uint8Array; mediaType: string; longest: number}
+  | {why: string; again?: string};
+
+/** Files the provider refused, by id, or every image, when it didn't say which. */
+export type RefusedFiles = ReadonlySet<string> | 'all';
+
+/** Reads one file a request refers to, and checks that the model and its provider take it. */
+async function loadFile(
+  {id, mediaType}: Ref,
   read: AttachmentReader,
   inputs: ModelInputs,
-  fit: ImageFit,
-): Promise<ModelMessage[]> {
+  edge: number | undefined,
+  refused: RefusedFiles | undefined,
+): Promise<LoadedFile> {
+  const image = IMAGE_TYPES.has(mediaType);
+
+  // Kept from before the thread switched to a model that takes less.
+  if (image && !inputs.image)
+    return {why: "is left out: this model doesn't take images"};
+  if (mediaType === 'application/pdf' && !inputs.pdf)
+    return {why: "is left out: this model doesn't take PDFs"};
+
+  if (refused === 'all' ? image : refused?.has(id))
+    return {
+      why: "is left out: the model's provider refused it",
+      again: 'If you need to see it, look at a smaller or converted copy.',
+    };
+
+  const bytes = await read(id).catch(() => undefined);
+  if (!bytes) return {why: 'is no longer available'};
+  if (!image) return {bytes, mediaType, longest: 0};
+  const checked = validateImage(bytes, mediaType);
+  if (!checked.ok) return {why: `was left out: ${checked.reason}`};
+  const {width, height} = checked;
+  const longest = Math.max(width, height);
+
+  if (edge !== undefined && longest > edge)
+    return {
+      why: `is left out: it is ${width}x${height} pixels, and the model takes at most ${edge} on the longest side`,
+      again: 'Call it again if you need to see it.',
+    };
+
+  return {bytes, mediaType: checked.mediaType, longest};
+}
+
+/** The messages with attachment references replaced by their files, or by a note. Unchanged messages are reused. */
+function resolveAttachments(
+  messages: readonly ModelMessage[],
+  files: ReadonlyMap<string, LoadedFile>,
+): ModelMessage[] {
   const calls = toolCalls(messages);
 
-  return Promise.all(
-    messages.map(async m => {
-      if (m.role === ROLE.tool) {
-        if (!m.content.some(hasToolRef)) return m;
-        const content = await Promise.all(
-          m.content.map(async p =>
-            p.type === PART.toolResult && hasToolRef(p)
-              ? {
-                  ...p,
-                  output: await resolveToolOutput(
-                    p.output,
-                    read,
-                    inputs,
-                    fit,
-                    calls.get(p.toolCallId),
-                  ),
-                }
-              : p,
-          ),
-        );
+  return messages.map(m => {
+    if (m.role === ROLE.tool) {
+      if (!m.content.some(hasToolRef)) return m;
 
-        return {...m, content};
-      }
+      return {
+        ...m,
+        content: m.content.map(p =>
+          p.type === PART.toolResult && hasToolRef(p)
+            ? {
+                ...p,
+                output: resolveToolOutput(
+                  p.output,
+                  files,
+                  calls.get(p.toolCallId),
+                ),
+              }
+            : p,
+        ),
+      };
+    }
 
-      if (
-        m.role !== ROLE.user ||
-        typeof m.content === 'string' ||
-        !m.content.some(isRef)
-      )
-        return m;
-      const content = await Promise.all(
-        m.content.map(async (p): Promise<TextPart | ImagePart | FilePart> => {
-          const id = refId(p);
-          if (!id) return p;
-          const file = p as FilePart;
-          const isImage = IMAGE_TYPES.has(file.mediaType);
-          const name = file.filename ? ` (${file.filename})` : '';
+    if (
+      m.role !== ROLE.user ||
+      typeof m.content === 'string' ||
+      !m.content.some(isRef)
+    )
+      return m;
 
-          // Attached before the thread switched to a model that takes less.
-          if (isImage ? !inputs.image : isUnreadPdf(file.mediaType, inputs))
-            return {
-              type: PART.text,
-              text: `[${isImage ? 'An image' : 'A PDF'} the user attached${name} is left out: this model doesn't take ${isImage ? 'images' : 'PDFs'}.]`,
-            };
+    return {
+      ...m,
+      content: m.content.map((p): TextPart | ImagePart | FilePart => {
+        const file = files.get(refId(p) ?? '');
+        if (!file) return p;
+        const part = p as FilePart;
 
-          let bytes: Uint8Array;
+        return 'bytes' in file
+          ? {...part, mediaType: file.mediaType, data: file.bytes}
+          : {type: PART.text, text: `[${attachedName(part)} ${file.why}.]`};
+      }),
+    };
+  });
+}
 
-          try {
-            bytes = await read(id);
-          } catch {
-            return {
-              type: PART.text,
-              text: '[An attached file is no longer available.]',
-            };
-          }
-
-          if (isImage) {
-            const checked = validateImage(bytes, file.mediaType);
-
-            if (!checked.ok) {
-              fit.skipped(bytes.length);
-
-              return {
-                type: PART.text,
-                text: `[An attached image${name} was left out: ${checked.reason}.]`,
-              };
-            }
-
-            const why = unfit(id, checked, fit);
-
-            if (why) {
-              fit.skipped(bytes.length);
-
-              return {
-                type: PART.text,
-                text: `[An image the user attached${name} is left out: ${why.reason}.]`,
-              };
-            }
-
-            return {...file, mediaType: checked.mediaType, data: bytes};
-          }
-
-          if (fit.refused?.has(id)) {
-            fit.skipped(bytes.length);
-
-            return {
-              type: PART.text,
-              text: `[A file the user attached${name} is left out: ${REFUSED_FILE}.]`,
-            };
-          }
-
-          return {...file, data: bytes};
-        }),
-      );
-
-      return {...m, content};
-    }),
-  );
+/** What the user attached, for a note in its place. */
+function attachedName({mediaType, filename}: FilePart): string {
+  return `${IMAGE_TYPES.has(mediaType) ? 'An image' : 'A file'} the user attached${typeof filename === 'string' ? ` (${filename})` : ''}`;
 }
 
 /**
@@ -240,40 +230,6 @@ export interface ImageLimits {
   edge?: number;
 }
 
-const REFUSED_FILE = "the model's provider refused it";
-
-/** What each image on its own has to meet, and who to tell when one doesn't and its bytes aren't sent. */
-interface ImageFit {
-  edge?: number;
-  /** Images and PDFs the provider refused, by id. */
-  refused?: ReadonlySet<string>;
-  skipped: (bytes: number) => void;
-}
-
-/** Why an image the provider wouldn't take is left out, and what the agent can do about it; undefined when it's sent. */
-function unfit(
-  id: string,
-  {width, height}: {width: number; height: number},
-  {edge, refused}: ImageFit,
-): {reason: string; again: string} | undefined {
-  if (edge !== undefined && Math.max(width, height) > edge)
-    return {
-      reason: `it is ${width}x${height} pixels, and the model takes at most ${edge} on the longest side`,
-      again: 'Call it again if you need to see it.',
-    };
-
-  return refused?.has(id)
-    ? {
-        reason: REFUSED_FILE,
-        again: 'If you need to see it, look at a smaller or converted copy.',
-      }
-    : undefined;
-}
-
-function isUnreadPdf(mediaType: string, inputs: ModelInputs): boolean {
-  return mediaType === 'application/pdf' && !inputs.pdf;
-}
-
 /**
  * Bytes of images one request carries unless the model's harness or a provider's refusal says less: under OpenRouter's
  * 30 MB of images and Anthropic's 32 MB request (images in base64), with room for the text. Stored images are made to
@@ -281,16 +237,21 @@ function isUnreadPdf(mediaType: string, inputs: ModelInputs): boolean {
  */
 export const DEFAULT_IMAGE_BYTES = 20 * 1024 * 1024;
 
-/** A request's messages once its images were fitted: what it carries, and how many images were left out. */
+/** A request's messages once its images were fitted. */
 export interface FittedImages {
   messages: ModelMessage[];
+  /** What it carries. */
   sent: {images: number; bytes: number};
+  /** The longest side among its images, in pixels. */
+  longest: number;
+  /** How many images were left out to fit the limits on all of them together. */
   leftOut: number;
 }
 
 /** An attachment reference in the messages, in order; `current` when it came after the model's last reply. */
 interface Ref {
   id: string;
+  mediaType: string;
   current: boolean;
 }
 
@@ -307,50 +268,34 @@ export async function fitImages(
   read: AttachmentReader,
   limits: ImageLimits,
   inputs: ModelInputs = DEFAULT_MODEL_INPUTS,
-  refused?: ReadonlySet<string>,
+  refused?: RefusedFiles,
 ): Promise<FittedImages> {
   const refs = listRefs(messages);
   const byCount = imagesToDrop(refs.length, Math.max(0, limits.images));
-  const bytes = new Map<string, Uint8Array>();
-  const sizes = await Promise.all(
-    refs.slice(byCount).map(async ({id}) => {
-      const b = await read(id).catch(() => undefined);
-      if (b) bytes.set(id, b);
+  const files = new Map<string, LoadedFile>();
+  // What's left out on its own weighs nothing, so it never takes the place of an image that can be sent.
+  const loaded = await Promise.all(
+    refs.slice(byCount).map(async ref => {
+      const file = await loadFile(ref, read, inputs, limits.edge, refused);
+      files.set(ref.id, file);
 
-      return b?.length ?? 0;
+      return file;
     }),
   );
 
+  const sizes = loaded.map(f => ('bytes' in f ? f.bytes.length : 0));
   const byBytes = bytesToDrop(sizes, limits.bytes);
-  const kept = sizes.slice(byBytes);
   const drop = byCount + byBytes;
-  const swapped = drop > 0 ? leaveOut(messages, refs, drop) : [...messages];
-  const sent = {
-    images: kept.length,
-    bytes: kept.reduce((a, b) => a + b, 0),
-  };
-
-  const resolved = await resolveAttachments(
-    swapped,
-    id => {
-      const b = bytes.get(id);
-
-      return b ? Promise.resolve(b) : read(id);
-    },
-    inputs,
-    {
-      edge: limits.edge,
-      refused,
-      skipped: size => {
-        sent.images--;
-        sent.bytes -= size;
-      },
-    },
-  );
+  const swapped = drop > 0 ? leaveOut(messages, refs, drop) : messages;
+  const sent = loaded.slice(byBytes).filter(f => 'bytes' in f);
 
   return {
-    messages: resolved,
-    sent: inputs.image ? sent : {images: 0, bytes: 0},
+    messages: resolveAttachments(swapped, files),
+    sent: {
+      images: sent.length,
+      bytes: sent.reduce((n, f) => n + f.bytes.length, 0),
+    },
+    longest: Math.max(0, ...sent.map(f => f.longest)),
     leftOut: drop,
   };
 }
@@ -386,12 +331,14 @@ function listRefs(messages: readonly ModelMessage[]): Ref[] {
         if (p.type === PART.toolResult && p.output.type === OUTPUT.content)
           for (const item of p.output.value) {
             const id = contentRefId(item);
-            if (id !== undefined) refs.push({id, current});
+            if (id !== undefined && item.type === PART.file)
+              refs.push({id, mediaType: item.mediaType, current});
           }
     } else if (m.role === ROLE.user && typeof m.content !== 'string') {
       for (const p of m.content) {
         const id = refId(p);
-        if (id !== undefined) refs.push({id, current});
+        if (id !== undefined)
+          refs.push({id, mediaType: (p as FilePart).mediaType, current});
       }
     }
   });
@@ -441,7 +388,7 @@ function leaveOut(
     const content = m.content.map((p): TextPart | ImagePart | FilePart => {
       if (k >= drop || !isRef(p)) return p;
       const file = p as FilePart;
-      const what = `${IMAGE_TYPES.has(file.mediaType) ? 'An image' : 'A file'} the user attached${file.filename ? ` (${file.filename})` : ''}`;
+      const what = attachedName(file);
 
       return {
         type: PART.text,
@@ -515,68 +462,31 @@ export function countAttachmentRefs(messages: readonly ModelMessage[]): number {
   return n;
 }
 
-async function resolveToolOutput(
+function resolveToolOutput(
   output: ToolOutput,
-  read: AttachmentReader,
-  inputs: ModelInputs,
-  fit: ImageFit,
+  files: ReadonlyMap<string, LoadedFile>,
   call: {toolName: string; input: unknown} | undefined,
-): Promise<ToolOutput> {
+): ToolOutput {
   if (output.type !== OUTPUT.content) return output;
-  const value = await Promise.all(
-    output.value.map(async (item): Promise<ContentItem> => {
-      const id = contentRefId(item);
-      if (id === undefined || item.type !== PART.file) return item;
 
-      if (!inputs.image)
-        return {
-          type: PART.text,
-          text: "[An image this tool returned is left out: this model doesn't take images.]",
-        };
-
-      let bytes: Uint8Array;
-
-      try {
-        bytes = await read(id);
-      } catch {
-        return {
-          type: PART.text,
-          text: '[An image this tool returned is no longer available.]',
-        };
-      }
-
-      const checked = validateImage(bytes, item.mediaType);
-
-      if (!checked.ok) {
-        fit.skipped(bytes.length);
-
-        return {
-          type: PART.text,
-          text: `[An image this tool returned was left out: ${checked.reason}.]`,
-        };
-      }
-
-      const why = unfit(id, checked, fit);
-
-      if (why) {
-        fit.skipped(bytes.length);
-        const from = call
-          ? ` It came from ${call.toolName} ${quote(call.input)}.`
-          : '';
-
-        return {
-          type: PART.text,
-          text: `[An image is left out: ${why.reason}.${from} ${why.again}]`,
-        };
-      }
-
+  const value = output.value.map((item): ContentItem => {
+    const file = files.get(contentRefId(item) ?? '');
+    if (!file || item.type !== PART.file) return item;
+    if ('bytes' in file)
       return {
         ...item,
-        mediaType: checked.mediaType,
-        data: {type: 'data', data: bytes},
+        mediaType: file.mediaType,
+        data: {type: 'data', data: file.bytes},
       };
-    }),
-  );
+    const from = call
+      ? `It came from ${call.toolName} ${quote(call.input)}. `
+      : '';
+
+    return {
+      type: PART.text,
+      text: `[An image this tool returned ${file.why}.${file.again ? ` ${from}${file.again}` : ''}]`,
+    };
+  });
 
   return {...output, value};
 }
