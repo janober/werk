@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {crc32, deflateSync} from 'node:zlib';
 
 import type {CoreEvent} from '@n8n-werk/protocol';
 import {APICallError, type ModelMessage} from 'ai';
@@ -12,6 +13,7 @@ import {
   toolFromDef,
 } from '../../src/control/capabilities/tools/define-tool.ts';
 import {contextOverflow, refusalLimits} from '../../src/control/loop/errors.ts';
+import {historyRefusal, imageRefusal} from '../../src/control/loop/refusal.ts';
 import {Session, type Tool} from '../../src/index.ts';
 import {
   countAttachmentRefs,
@@ -251,6 +253,242 @@ test('refusalLimits reads the limits a provider names, less a tenth of the bytes
   );
 
   assert.deepEqual(refusalLimits(apiError(413, 'Payload Too Large')), {});
+
+  // An image's size in pixels is never a number of images.
+  assert.deepEqual(refusalLimits(apiError(400, TOO_MANY_PIXELS)), {edge: 3000});
+  assert.deepEqual(
+    refusalLimits(
+      apiError(400, 'image dimensions exceed max allowed size: 8000 pixels'),
+    ),
+    {edge: 8000},
+  );
+
+  assert.deepEqual(
+    refusalLimits(
+      apiError(400, 'Image is too large, the maximum is 2048x4096 pixels'),
+    ),
+    {edge: 2048},
+  );
+});
+
+/** Anthropic's own words, from the refusal that left a thread stuck. */
+const TOO_MANY_PIXELS =
+  'messages.60.content.0.image.source.base64.data: At least one of the image dimensions exceed max allowed size for many-image requests: 3000 pixels';
+
+test("a refusal for an image's dimensions is about an image, not the length of the conversation", () => {
+  const err = dimensionRefusal({});
+  assert.equal(imageRefusal(err), true);
+  assert.equal(contextOverflow(err), false);
+  assert.equal(historyRefusal(err) !== undefined, true);
+});
+
+const dimensionRefusal = (body: unknown, message = TOO_MANY_PIXELS) =>
+  new APICallError({
+    message,
+    url: 'https://api.anthropic.com/v1/messages',
+    requestBodyValues: body,
+    statusCode: 400,
+    responseBody: JSON.stringify({error: {message}}),
+    isRetryable: false,
+  });
+
+/** A real PNG of this size, with `tag` making its bytes its own. */
+function png(width: number, height: number, tag = 0): Uint8Array {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+
+    return out;
+  };
+
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+
+  return new Uint8Array(
+    Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', header),
+      chunk('IDAT', deflateSync(Buffer.alloc((width + 1) * height, tag))),
+      chunk('IEND', Buffer.alloc(0)),
+    ]),
+  );
+}
+
+/** A saved thread of screenshots, sent to a provider that answers `refuse` for as long as it returns an error. */
+function savedThread(
+  files: Uint8Array[],
+  refuse: (sent: Uint8Array[]) => Error | undefined,
+  history: ModelMessage[] = [
+    ...shots(files.length),
+    {role: 'assistant', content: 'seen'},
+  ],
+) {
+  const prompts: ModelMessage[][] = [];
+  const sent: Uint8Array[][] = [];
+  const events: CoreEvent[] = [];
+
+  const session = new Session({
+    model: new MockLanguageModelV4({
+      doStream: async ({prompt}) => {
+        prompts.push(prompt as ModelMessage[]);
+        const images = bytesIn(prompt);
+        sent.push(images);
+        const err = refuse(images);
+        if (err) throw err;
+
+        return textStep('ok');
+      },
+    }),
+    sandbox: tempSandbox().sandbox,
+    memory: false,
+    readAttachment: async id => files[Number(/\d+/.exec(id)![0])]!,
+    modelInputs: {image: true, pdf: false},
+    history,
+    onEvent: e => events.push(e),
+  });
+
+  return {session, prompts, sent, events};
+}
+
+function bytesIn(value: unknown): Uint8Array[] {
+  if (value instanceof Uint8Array) return [value];
+
+  return value && typeof value === 'object'
+    ? Object.values(value).flatMap(bytesIn)
+    : [];
+}
+
+test('a thread with an oversized image recovers at the next message, wherever the image is', async () => {
+  for (const at of [0, 2]) {
+    const files = [0, 1, 2].map(i =>
+      i === at ? png(2080, 3220) : png(10, 10, i),
+    );
+
+    const thread = savedThread(files, images =>
+      images.some(b => b.length === files[at]!.length)
+        ? dimensionRefusal({})
+        : undefined,
+    );
+
+    await thread.session.handle({type: 'session.message', text: 'go on'});
+    assert.equal(finished(thread.events)?.status, 'completed');
+    // Made again once, without the one image and with the others.
+    assert.deepEqual(
+      thread.sent.map(images => images.length),
+      [3, 2],
+    );
+
+    assert.ok(
+      texts(thread.prompts[1]!).includes(
+        `[An image is left out: it is 2080x3220 pixels, and the model takes at most 3000 on the longest side. It came from read_file {"path":"frame-${at}.png"}. Call it again if you need to see it.]`,
+      ),
+    );
+
+    // The limit is remembered: the message after isn't refused at all.
+    await thread.session.handle({type: 'session.message', text: 'and now'});
+    assert.equal(thread.sent.length, 3);
+  }
+});
+
+test('an oversized image the user just attached is left out in the same turn', async () => {
+  const thread = savedThread(
+    [png(2080, 3220)],
+    images => (images.length ? dimensionRefusal({}) : undefined),
+    [],
+  );
+
+  await thread.session.handle({
+    type: 'session.message',
+    text: 'see',
+    attachments: [
+      {id: 'f0.png', name: 'big.png', mediaType: 'image/png', size: 1},
+    ],
+  });
+
+  assert.equal(finished(thread.events)?.status, 'completed');
+  assert.match(
+    texts(thread.prompts[1]!),
+    /An image the user attached \(big\.png\) is left out: it is 2080x3220 pixels/,
+  );
+});
+
+test('an image a refusal points to is left out on its own, though no limit is named', async () => {
+  const files = [0, 1, 2].map(i => png(10, 10, i));
+  const bad = Buffer.from(files[1]!);
+  const thread = savedThread(files, images => {
+    const at = images.findIndex(b => bad.equals(b));
+    if (at === -1) return undefined;
+
+    return dimensionRefusal(
+      {
+        messages: images.map(b => ({
+          content: [{source: {data: Buffer.from(b).toString('base64')}}],
+        })),
+      },
+      `messages.${at}.content.0.image.source.base64: Unprocessable image`,
+    );
+  });
+
+  await thread.session.handle({type: 'session.message', text: 'go on'});
+  assert.equal(finished(thread.events)?.status, 'completed');
+  assert.deepEqual(
+    thread.sent.map(images => images.length),
+    [3, 2],
+  );
+
+  assert.match(
+    texts(thread.prompts[1]!),
+    /the model's provider refused it\. It came from read_file {"path":"frame-1\.png"}/,
+  );
+});
+
+test('an image refusal that repeats goes on without images, then ends with the error', async () => {
+  const files = [png(10, 10, 0), png(10, 10, 1)];
+  const recovering = savedThread(files, images =>
+    images.length ? dimensionRefusal({}) : undefined,
+  );
+
+  // The size it names rules out none of them, so it's all of them.
+  await recovering.session.handle({type: 'session.message', text: 'go on'});
+  assert.equal(finished(recovering.events)?.status, 'completed');
+  assert.deepEqual(
+    recovering.sent.map(images => images.length),
+    [2, 2, 0],
+  );
+
+  const failing = savedThread(files, () => dimensionRefusal({}));
+  await failing.session.handle({type: 'session.message', text: 'go on'});
+  assert.equal(failing.sent.length, 3);
+  assert.equal(finished(failing.events)?.status, 'failed');
+  assert.match(finished(failing.events)?.error ?? '', /3000 pixels/);
+});
+
+test('images attached before switching to a model that takes none become notes', async () => {
+  const fitted = await fitImages(
+    [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'file',
+            mediaType: 'image/png',
+            filename: 'mock.png',
+            data: 'rokura-attachment:mock.png',
+          },
+        ],
+      },
+    ],
+    reader().fn,
+    {images: 50, bytes: ANY_BYTES},
+    {image: false, pdf: false},
+  );
+
+  assert.match(texts(fitted.messages), /this model doesn't take images/);
 });
 
 test('contextOverflow knows a too-large request from other refusals', () => {

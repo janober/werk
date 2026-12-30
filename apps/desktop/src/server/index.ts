@@ -80,7 +80,7 @@ const images: ImageCodec = {
   downscale: async (bytes, mediaType, fit) => {
     const small = await ask<{
       bytes: Uint8Array;
-      mediaType: 'image/png' | 'image/jpeg';
+      mediaType: Awaited<ReturnType<ImageCodec['downscale']>>['mediaType'];
     }>('downscale', bytes, mediaType, fit);
 
     return {bytes: buffer(small.bytes), mediaType: small.mediaType};

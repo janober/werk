@@ -20,6 +20,7 @@ import {SCRIPT_MODE_SECTION} from '../../harness/script-mode.ts';
 import {
   DEFAULT_IMAGE_BYTES,
   DEFAULT_MAX_IMAGES,
+  attachmentIds,
   fitImages,
   type ImageLimits,
   userContent,
@@ -113,10 +114,15 @@ import {
 import {
   contextOverflow,
   errorSource,
-  imageDecodeError,
   refusalLimits,
   turnErrorMessage,
 } from './errors.ts';
+import {
+  historyRefusal,
+  imageRefusal,
+  MAX_IMAGE_RETRIES,
+  namedFile,
+} from './refusal.ts';
 import {
   detectModelReroute,
   hasSafetyLimitMarker,
@@ -146,6 +152,9 @@ import type {ChildOptions, ChildRun, OpenTurn, TurnResult} from './types.ts';
 
 export type {SessionOptions} from './session-options.ts';
 export type {TurnResult} from './types.ts';
+
+/** Times a step whose request was too large is made again with fewer images, before it's down to the conversation. */
+const MAX_OVERFLOW_IMAGE_RETRIES = 2;
 
 /**
  * One thread's agent loop: takes the user's turns, calls the model step by step and runs the tools it asks for. The rest
@@ -202,7 +211,14 @@ export class Session {
   private turnLimits: Partial<ImageLimits> = {};
   private stepBudget?: NoteSource;
   /** What the last request carried, so a refusal can be met with less. */
-  private lastSent = {images: 0, bytes: 0};
+  private lastSent: {images: number; bytes: number; edge?: number} = {
+    images: 0,
+    bytes: 0,
+  };
+  /** Images and PDFs the provider refused by name: left out of requests from then on, with a note in their place. */
+  private readonly refusedFiles = new Set<string>();
+  /** The last turn ended with the provider refusing what the conversation holds; see `historyRefusal`. */
+  private refusedBefore = false;
   /**
    * The last turn ended because the provider found the request too large, whatever it was estimated at: the next turn
    * continues from observations, as one over the window does.
@@ -1166,16 +1182,22 @@ export class Session {
               },
             );
           } catch (err) {
+            const refusal = historyRefusal(err);
+            // Something in the history the provider won't take: sent again, it would refuse every message from now on.
+            const refused =
+              refusal === 'history' ||
+              (refusal === 'unclear' && this.refusedBefore);
+
             if (
               !overflowRecovered &&
               !abort.signal.aborted &&
-              contextOverflow(err) &&
+              (refused || contextOverflow(err)) &&
               this.memory.settings
             ) {
               overflowRecovered = true;
               this.budget.unmeasure();
 
-              if (await this.memory.recoverFromOverflow(turnStart)) {
+              if (await this.memory.recoverFromOverflow(turnStart, refused)) {
                 step--;
                 continue;
               }
@@ -1187,6 +1209,7 @@ export class Session {
           }
 
           overflowRecovered = false;
+          this.refusedBefore = false;
           // A reply that was cut short is saved with the end of its turn, so a saved one without calls is always whole.
           if (calls.length || !incompleteReplyFailure(finishReason))
             this.checkpoint();
@@ -1540,9 +1563,18 @@ export class Session {
         return await finish('failed', policy.message, false, 'safety');
       }
 
+      const refused = historyRefusal(err) !== undefined;
+      // The turn before was refused too, and nothing this one tried helped: only the user can get past it.
+      const advice =
+        refused && this.refusedBefore
+          ? ' The provider keeps refusing this conversation. Edit an earlier message to go back to before the problem, or switch models.'
+          : '';
+
+      this.refusedBefore = refused;
+
       return await finish(
         'failed',
-        turnErrorMessage(err),
+        turnErrorMessage(err) + advice,
         false,
         errorSource(err),
       );
@@ -1868,15 +1900,20 @@ export class Session {
     let messages = [...view];
 
     if (this.opts.readAttachment) {
+      const limits = this.imageLimits;
       const fitted = await fitImages(
         view,
         this.opts.readAttachment,
-        this.imageLimits,
+        limits,
         this.opts.modelInputs,
+        this.refusedFiles,
       );
 
       messages = fitted.messages;
-      this.lastSent = fitted.sent;
+      this.lastSent = {
+        ...fitted.sent,
+        ...(limits.edge !== undefined && {edge: limits.edge}),
+      };
     }
 
     if (partialAssistant) {
@@ -1955,6 +1992,7 @@ export class Session {
         learned.bytes ?? Infinity,
         this.turnLimits.bytes ?? Infinity,
       ),
+      ...(learned.edge !== undefined && {edge: learned.edge}),
     };
   }
 
@@ -1963,22 +2001,79 @@ export class Session {
   }
 
   /**
+   * After the provider refused a request with images: decides from what it said which to leave out when the request is
+   * made again, and returns whether there is anything to change. The largest size it names is kept for the model; an
+   * file it points to is left out on its own; too much in all is met with less. Only when it blames an image without
+   * saying which, or the tries run out, does this turn go on without any.
+   */
+  private async leaveOutRefused(
+    err: unknown,
+    retries: number,
+  ): Promise<boolean> {
+    const overflow = contextOverflow(err);
+    const aboutImages = imageRefusal(err);
+
+    if (retries < MAX_IMAGE_RETRIES - 1) {
+      const edge = aboutImages ? refusalLimits(err).edge : undefined;
+
+      if (edge !== undefined && edge < (this.lastSent.edge ?? Infinity)) {
+        const known = this.learnedLimits.get(this.modelKey) ?? {};
+        this.learnedLimits.set(this.modelKey, {
+          ...known,
+          edge: Math.min(known.edge ?? Infinity, edge),
+        });
+
+        return true;
+      }
+
+      const refused = await this.refusedFile(err);
+
+      if (refused !== undefined) {
+        this.refusedFiles.add(refused);
+
+        return true;
+      }
+    }
+
+    if (overflow) {
+      if (retries >= MAX_OVERFLOW_IMAGE_RETRIES) return false;
+      this.lowerImageLimits(err);
+
+      return true;
+    }
+
+    if (aboutImages) this.turnLimits = {images: 0, bytes: 0};
+
+    return aboutImages;
+  }
+
+  /** The stored file a refusal points to, found by the bytes at the place it names in the request. */
+  private async refusedFile(err: unknown): Promise<string | undefined> {
+    const read = this.opts.readAttachment;
+    const sent = namedFile(err);
+    if (!read || !sent) return undefined;
+
+    for (const id of attachmentIds(modelView(this.messages))) {
+      if (this.refusedFiles.has(id)) continue;
+      const bytes = await read(id).catch(() => undefined);
+      if (bytes && sent.equals(bytes)) return id;
+    }
+
+    return undefined;
+  }
+
+  /**
    * After the provider refused a request with images for its size: the limits it named are kept for the model, and when
    * it named none below what was sent, this turn sends half as many images and bytes.
    */
   private lowerImageLimits(err: unknown): void {
-    if (imageDecodeError(err)) {
-      this.turnLimits = {images: 0, bytes: 0};
-
-      return;
-    }
-
     const said = refusalLimits(err);
     const sent = this.lastSent;
 
     if (said.images !== undefined || said.bytes !== undefined) {
       const known = this.learnedLimits.get(this.modelKey) ?? {};
       this.learnedLimits.set(this.modelKey, {
+        ...known,
         images: Math.min(known.images ?? Infinity, said.images ?? Infinity),
         bytes: Math.min(known.bytes ?? Infinity, said.bytes ?? Infinity),
       });
@@ -2014,7 +2109,7 @@ export class Session {
 
     const getLastSent = () => this.lastSent;
 
-    const setLastSent = (v: {images: number; bytes: number}) => {
+    const setLastSent = (v: {images: number; bytes: number; edge?: number}) => {
       this.lastSent = v;
     };
 
@@ -2055,7 +2150,7 @@ export class Session {
         currentDeferred: () => this.currentDeferred(),
         dropThinking: (from, scope) => this.dropThinking(from, scope),
         changedFrom: index => this.changedFrom(index),
-        lowerImageLimits: err => this.lowerImageLimits(err),
+        leaveOutRefused: (err, retries) => this.leaveOutRefused(err, retries),
       },
       signal,
       usage,

@@ -106,15 +106,33 @@ const IMAGES_LIMIT =
   /(?:max(?:imum)?(?: number)?(?: of| is)?:?|at most|up to|limit(?: of| is)?:?|no more than|>)\s*(\d+)\b/i;
 
 /**
- * The limits a provider named when it refused a request for its images, with a tenth taken off the bytes for what its
- * count includes and ours doesn't (headers, encoding). Empty when it named none.
+ * The longest side of an image the provider names as its limit: Anthropic's "image dimensions exceed max allowed size
+ * for many-image requests: 3000 pixels".
  */
-export function refusalLimits(err: unknown): {images?: number; bytes?: number} {
+const EDGE_LIMIT =
+  /(?:max(?:imum)?|exceeds?|limit|at most|up to|(?:more|larger|greater) than)\b[^\d]*(\d+)(?:\s*[x×]\s*(\d+))?\s*(?:px|pixels?)\b/i;
+
+/** No provider's limit is this low: a number under it was about something else. */
+const MIN_EDGE_LIMIT = 256;
+
+/** Numbers that measure an image, so are never a number of images. */
+const MEASURES = /\d+(?:\s*[x×]\s*\d+)?\s*(?:px|pixels?|bytes)\b/gi;
+
+/**
+ * The limits a provider named when it refused a request for its images, with a tenth taken off the bytes for what its
+ * count includes and ours doesn't (headers, encoding); `edge` is an image's longest side in pixels. Empty when it named
+ * none.
+ */
+export function refusalLimits(err: unknown): {
+  images?: number;
+  bytes?: number;
+  edge?: number;
+} {
   if (err instanceof ModelCallError) err = err.cause;
   if (RetryError.isInstance(err)) err = err.lastError;
   if (!APICallError.isInstance(err)) return {};
   const said = `${providerMessage(err)} ${err.responseBody ?? ''}`;
-  const limits: {images?: number; bytes?: number} = {};
+  const limits: {images?: number; bytes?: number; edge?: number} = {};
   const size = BYTES_LIMIT.exec(said);
   if (size?.[1] && size[2])
     limits.bytes = Math.floor(
@@ -123,10 +141,20 @@ export function refusalLimits(err: unknown): {images?: number; bytes?: number} {
 
   if (/image/i.test(said)) {
     const count = IMAGES_LIMIT.exec(
-      said.replace(new RegExp(BYTES_LIMIT.source, 'gi'), ''),
+      said
+        .replace(new RegExp(BYTES_LIMIT.source, 'gi'), '')
+        .replace(MEASURES, ''),
     );
 
     if (count?.[1] && Number(count[1]) > 0) limits.images = Number(count[1]);
+
+    const side = EDGE_LIMIT.exec(said);
+    const edge = Math.min(
+      Number(side?.[1] ?? Infinity),
+      Number(side?.[2] ?? Infinity),
+    );
+
+    if (edge >= MIN_EDGE_LIMIT && edge < Infinity) limits.edge = edge;
   }
 
   return limits;
@@ -324,7 +352,7 @@ function rootDetail(chain: unknown[], known: string): string {
 }
 
 /** The provider's own message from an error response, when the body carries one. */
-function providerMessage(err: APICallError): string {
+export function providerMessage(err: APICallError): string {
   const data = err.data as
     | {error?: {message?: unknown}; message?: unknown}
     | undefined;

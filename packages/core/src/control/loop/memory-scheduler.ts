@@ -638,9 +638,13 @@ export class MemoryScheduler {
    * Recovery when a provider rejects a request for context overflow despite the budget estimate: forces a
    * full observation (no verbatim tail) and resumes from it, either mid-turn or at the turn boundary. Returns whether
    * the conversation was shortened so the caller can retry the step once. Not when the turn just continued from
-   * observations: with little added since, covering that wouldn't make it fit.
+   * observations: with little added since, covering that wouldn't make it fit. With `refused`, the provider rejected
+   * something in the conversation rather than its size, so however little there is to cover may be what's wrong.
    */
-  async recoverFromOverflow(turnStart: number): Promise<boolean> {
+  async recoverFromOverflow(
+    turnStart: number,
+    refused = false,
+  ): Promise<boolean> {
     const memory = this.settings;
     if (!memory) return false;
     const {messages} = this.host;
@@ -656,6 +660,7 @@ export class MemoryScheduler {
       const added = this.addedSinceResume(turnStart);
       const window = this.memoryWindow(memory);
       if (
+        !refused &&
         added !== undefined &&
         window &&
         added < window * OVERFLOW_MIN_NEW_SHARE

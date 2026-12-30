@@ -103,6 +103,13 @@ export interface BrowserControl {
   screenshot(): Promise<Buffer | null>;
 }
 
+/** The image formats models take. */
+export type ImageMediaType =
+  | 'image/png'
+  | 'image/jpeg'
+  | 'image/gif'
+  | 'image/webp';
+
 /**
  * Image work for attachments. The desktop app uses Electron's `nativeImage`, which only main has, so in the server
  * process each call goes to main over the bridge; `passthroughImages` does none.
@@ -111,13 +118,14 @@ export interface ImageCodec {
   /**
    * The image no larger than `edge` on its longest side and, when it can, no heavier than `maxBytes`: in the same format
    * when that's light enough, as a JPEG when not (a photo or noise saved as PNG), a little smaller if it must be, but
-   * never so small its text can't be read: then over `maxBytes`. The bytes as they were when it can't read them.
+   * never so small its text can't be read: then over `maxBytes`. A GIF or WebP that's too large becomes a PNG or JPEG
+   * of its first frame, or stays as it was with a codec that can't read those.
    */
   downscale(
     bytes: Buffer,
-    mediaType: 'image/png' | 'image/jpeg',
+    mediaType: ImageMediaType,
     fit: {edge: number; maxBytes: number},
-  ): Promise<{bytes: Buffer; mediaType: 'image/png' | 'image/jpeg'}>;
+  ): Promise<{bytes: Buffer; mediaType: ImageMediaType}>;
   /** A data URL of the image at a file, fitted within `edge` when given, or null when it isn't an image it can read. */
   dataUrl(file: string, edge?: number): Promise<string | null>;
 }

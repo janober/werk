@@ -113,8 +113,11 @@ export function toolImageOutput(
 async function resolveAttachments(
   messages: readonly ModelMessage[],
   read: AttachmentReader,
-  inputs: ModelInputs = DEFAULT_MODEL_INPUTS,
+  inputs: ModelInputs,
+  fit: ImageFit,
 ): Promise<ModelMessage[]> {
+  const calls = toolCalls(messages);
+
   return Promise.all(
     messages.map(async m => {
       if (m.role === ROLE.tool) {
@@ -122,7 +125,16 @@ async function resolveAttachments(
         const content = await Promise.all(
           m.content.map(async p =>
             p.type === PART.toolResult && hasToolRef(p)
-              ? {...p, output: await resolveToolOutput(p.output, read, inputs)}
+              ? {
+                  ...p,
+                  output: await resolveToolOutput(
+                    p.output,
+                    read,
+                    inputs,
+                    fit,
+                    calls.get(p.toolCallId),
+                  ),
+                }
               : p,
           ),
         );
@@ -140,6 +152,17 @@ async function resolveAttachments(
         m.content.map(async (p): Promise<TextPart | ImagePart | FilePart> => {
           const id = refId(p);
           if (!id) return p;
+          const file = p as FilePart;
+          const isImage = IMAGE_TYPES.has(file.mediaType);
+          const name = file.filename ? ` (${file.filename})` : '';
+
+          // Attached before the thread switched to a model that takes less.
+          if (isImage ? !inputs.image : isUnreadPdf(file.mediaType, inputs))
+            return {
+              type: PART.text,
+              text: `[${isImage ? 'An image' : 'A PDF'} the user attached${name} is left out: this model doesn't take ${isImage ? 'images' : 'PDFs'}.]`,
+            };
+
           let bytes: Uint8Array;
 
           try {
@@ -151,19 +174,39 @@ async function resolveAttachments(
             };
           }
 
-          const file = p as FilePart;
-
-          if (IMAGE_TYPES.has(file.mediaType)) {
+          if (isImage) {
             const checked = validateImage(bytes, file.mediaType);
 
             if (!checked.ok) {
+              fit.skipped(bytes.length);
+
               return {
                 type: PART.text,
-                text: `[An attached image${file.filename ? ` (${file.filename})` : ''} was left out: ${checked.reason}.]`,
+                text: `[An attached image${name} was left out: ${checked.reason}.]`,
+              };
+            }
+
+            const why = unfit(id, checked, fit);
+
+            if (why) {
+              fit.skipped(bytes.length);
+
+              return {
+                type: PART.text,
+                text: `[An image the user attached${name} is left out: ${why.reason}.]`,
               };
             }
 
             return {...file, mediaType: checked.mediaType, data: bytes};
+          }
+
+          if (fit.refused?.has(id)) {
+            fit.skipped(bytes.length);
+
+            return {
+              type: PART.text,
+              text: `[A file the user attached${name} is left out: ${REFUSED_FILE}.]`,
+            };
           }
 
           return {...file, data: bytes};
@@ -187,10 +230,48 @@ export function imagesToDrop(count: number, max: number): number {
   return Math.min(count, Math.ceil((count - max) / batch) * batch);
 }
 
-/** What one request may carry: how many images and PDFs, and how many bytes of them as stored. */
+/**
+ * What one request may carry: how many images and PDFs, how many bytes of them as stored, and the longest side of an
+ * image in pixels, once a provider has named one.
+ */
 export interface ImageLimits {
   images: number;
   bytes: number;
+  edge?: number;
+}
+
+const REFUSED_FILE = "the model's provider refused it";
+
+/** What each image on its own has to meet, and who to tell when one doesn't and its bytes aren't sent. */
+interface ImageFit {
+  edge?: number;
+  /** Images and PDFs the provider refused, by id. */
+  refused?: ReadonlySet<string>;
+  skipped: (bytes: number) => void;
+}
+
+/** Why an image the provider wouldn't take is left out, and what the agent can do about it; undefined when it's sent. */
+function unfit(
+  id: string,
+  {width, height}: {width: number; height: number},
+  {edge, refused}: ImageFit,
+): {reason: string; again: string} | undefined {
+  if (edge !== undefined && Math.max(width, height) > edge)
+    return {
+      reason: `it is ${width}x${height} pixels, and the model takes at most ${edge} on the longest side`,
+      again: 'Call it again if you need to see it.',
+    };
+
+  return refused?.has(id)
+    ? {
+        reason: REFUSED_FILE,
+        again: 'If you need to see it, look at a smaller or converted copy.',
+      }
+    : undefined;
+}
+
+function isUnreadPdf(mediaType: string, inputs: ModelInputs): boolean {
+  return mediaType === 'application/pdf' && !inputs.pdf;
 }
 
 /**
@@ -218,13 +299,15 @@ interface Ref {
  * batches (see `imagesToDrop`) so the prefix of the conversation, and the provider's prompt cache, changes once per batch
  * rather than on every step. Each is swapped for a note: one from an earlier step names the call that made it, so the
  * agent can make it again; one from the current step (more than fit in one request on their own) asks for fewer at a
- * time. Images left out by count are never read.
+ * time. Images left out by count are never read. An image over `limits.edge`, or in `refused`, is swapped for a note
+ * wherever it is, the current step included: the provider would turn down the whole request for it.
  */
 export async function fitImages(
   messages: readonly ModelMessage[],
   read: AttachmentReader,
   limits: ImageLimits,
   inputs: ModelInputs = DEFAULT_MODEL_INPUTS,
+  refused?: ReadonlySet<string>,
 ): Promise<FittedImages> {
   const refs = listRefs(messages);
   const byCount = imagesToDrop(refs.length, Math.max(0, limits.images));
@@ -242,6 +325,11 @@ export async function fitImages(
   const kept = sizes.slice(byBytes);
   const drop = byCount + byBytes;
   const swapped = drop > 0 ? leaveOut(messages, refs, drop) : [...messages];
+  const sent = {
+    images: kept.length,
+    bytes: kept.reduce((a, b) => a + b, 0),
+  };
+
   const resolved = await resolveAttachments(
     swapped,
     id => {
@@ -250,13 +338,19 @@ export async function fitImages(
       return b ? Promise.resolve(b) : read(id);
     },
     inputs,
+    {
+      edge: limits.edge,
+      refused,
+      skipped: size => {
+        sent.images--;
+        sent.bytes -= size;
+      },
+    },
   );
 
   return {
     messages: resolved,
-    sent: inputs.image
-      ? {images: kept.length, bytes: kept.reduce((a, b) => a + b, 0)}
-      : {images: 0, bytes: 0},
+    sent: inputs.image ? sent : {images: 0, bytes: 0},
     leftOut: drop,
   };
 }
@@ -303,6 +397,11 @@ function listRefs(messages: readonly ModelMessage[]): Ref[] {
   });
 
   return refs;
+}
+
+/** The ids of the attachments the messages refer to. */
+export function attachmentIds(messages: readonly ModelMessage[]): Set<string> {
+  return new Set(listRefs(messages).map(ref => ref.id));
 }
 
 /** The messages with their first `drop` attachment references swapped for a note saying why each was left out. */
@@ -420,6 +519,8 @@ async function resolveToolOutput(
   output: ToolOutput,
   read: AttachmentReader,
   inputs: ModelInputs,
+  fit: ImageFit,
+  call: {toolName: string; input: unknown} | undefined,
 ): Promise<ToolOutput> {
   if (output.type !== OUTPUT.content) return output;
   const value = await Promise.all(
@@ -447,9 +548,25 @@ async function resolveToolOutput(
       const checked = validateImage(bytes, item.mediaType);
 
       if (!checked.ok) {
+        fit.skipped(bytes.length);
+
         return {
           type: PART.text,
           text: `[An image this tool returned was left out: ${checked.reason}.]`,
+        };
+      }
+
+      const why = unfit(id, checked, fit);
+
+      if (why) {
+        fit.skipped(bytes.length);
+        const from = call
+          ? ` It came from ${call.toolName} ${quote(call.input)}.`
+          : '';
+
+        return {
+          type: PART.text,
+          text: `[An image is left out: ${why.reason}.${from} ${why.again}]`,
         };
       }
 

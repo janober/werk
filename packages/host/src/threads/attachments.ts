@@ -11,7 +11,7 @@ import {
 } from '@n8n-werk/protocol/host-api/inputs';
 import {fileView} from '@n8n-werk/protocol/host-api/preview';
 
-import type {DesktopShell, ImageCodec} from '../env';
+import type {DesktopShell, ImageCodec, ImageMediaType} from '../env';
 
 /** Longest image edge sent to the model; larger images cost more tokens without helping it. */
 const MAX_IMAGE_EDGE = 1568;
@@ -114,10 +114,16 @@ export async function prepareAttachment(
       throw new Error(`${name} is not a valid image: ${checked.reason}.`);
     }
 
-    mediaType = checked.mediaType;
+    const type = checked.mediaType as ImageMediaType;
+    mediaType = type;
 
-    if (mediaType === 'image/png' || mediaType === 'image/jpeg')
-      ({bytes, mediaType} = await images.downscale(bytes, mediaType, {
+    // A GIF or WebP small enough is kept, whatever it weighs: fitting it would stop its animation.
+    if (
+      type === 'image/png' ||
+      type === 'image/jpeg' ||
+      Math.max(checked.width, checked.height) > MAX_IMAGE_EDGE
+    )
+      ({bytes, mediaType} = await images.downscale(bytes, type, {
         edge: MAX_IMAGE_EDGE,
         maxBytes: MAX_IMAGE_BYTES,
       }));

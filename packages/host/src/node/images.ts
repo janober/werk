@@ -10,9 +10,12 @@ import type {ImageCodec} from '../env';
  */
 const SHRINK = 0.75;
 
-/** The image fitted within `edge` on its longest side (never enlarged), as a sharp pipeline to encode. */
+/**
+ * The image fitted within `edge` on its longest side (never enlarged), as a sharp pipeline to encode. Turned upright
+ * first: encoding drops the note in a phone's photo of which way is up.
+ */
 const fit = (image: Sharp, edge: number) =>
-  image.resize({
+  image.autoOrient().resize({
     width: edge,
     height: edge,
     fit: 'inside',
@@ -34,7 +37,7 @@ async function sizeOf(
 
 /**
  * Attachments' images resized with sharp, the way the desktop app does with Electron's `nativeImage`: fitted to the
- * edge in the same format, then as JPEGs of falling quality and one step smaller until light enough. Data URLs are
+ * edge in the same format (a GIF or WebP as a PNG), then as JPEGs of falling quality and one step smaller until light enough. Data URLs are
  * PNGs, as `nativeImage.toDataURL` makes them.
  */
 export const sharpImages: ImageCodec = {
@@ -47,12 +50,13 @@ export const sharpImages: ImageCodec = {
     if (longest <= edge && bytes.length <= maxBytes) return {bytes, mediaType};
 
     const small = fit(sharp(bytes), edge);
+    const sameType = mediaType === 'image/jpeg' ? mediaType : 'image/png';
     const same =
-      mediaType === 'image/png'
+      sameType === 'image/png'
         ? await small.png().toBuffer()
         : await small.jpeg({quality: 85}).toBuffer();
 
-    if (same.length <= maxBytes) return {bytes: same, mediaType};
+    if (same.length <= maxBytes) return {bytes: same, mediaType: sameType};
 
     // Too heavy in its own format: a photo or noise saved as PNG. As a JPEG, at lower quality, then one step smaller,
     // until it fits; the last try, the lightest, when nothing does.
@@ -80,7 +84,9 @@ export const sharpImages: ImageCodec = {
     if (!(await sizeOf(sharp(bytes)))) return null;
 
     try {
-      const png = await (edge ? fit(sharp(bytes), edge) : sharp(bytes))
+      const png = await (
+        edge ? fit(sharp(bytes), edge) : sharp(bytes).autoOrient()
+      )
         .png()
         .toBuffer();
 
