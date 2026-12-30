@@ -157,7 +157,7 @@ export function MemoryChip({
           <p className="type-caption text-muted-ink">
             {allFull
               ? 'Each time the context window filled up, the agent continued from a summary of earlier work.'
-              : 'The agent continued from a summary when the context window filled up or the cache expired.'}{' '}
+              : 'The agent continued from a summary when the context window filled up, the cache expired or the provider refused something in the conversation.'}{' '}
             The full history is kept.
           </p>
           <table className="w-full type-caption tabular-nums">
