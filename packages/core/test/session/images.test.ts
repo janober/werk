@@ -335,6 +335,7 @@ function savedThread(
     ...shots(files.length),
     {role: 'assistant', content: 'seen'},
   ],
+  options: Partial<ConstructorParameters<typeof Session>[0]> = {},
 ) {
   const prompts: ModelMessage[][] = [];
   const sent: Uint8Array[][] = [];
@@ -358,6 +359,7 @@ function savedThread(
     modelInputs: {image: true, pdf: false},
     history,
     onEvent: e => events.push(e),
+    ...options,
   });
 
   return {session, prompts, sent, events};
@@ -497,6 +499,31 @@ test('a size limit that no image sent is over is never kept for other threads', 
   await session.handle({type: 'session.message', text: 'look'});
   assert.equal(finished(events)?.status, 'completed');
   assert.equal(learnedLimits.size, 0);
+});
+
+test("an image's own size is never kept as the model's limit", async () => {
+  for (const [said, limit] of [
+    ['Image is larger than allowed: got 1200x2000 pixels', undefined],
+    ['Image exceeds limit: 1200x2000 pixels, maximum 1500x1500 pixels', 1500],
+    // One side of the image is the limit itself.
+    ['image dimensions exceed max allowed size: 1,200 pixels', 1200],
+  ] as const) {
+    const learnedLimits: NonNullable<
+      ConstructorParameters<typeof Session>[0]['learnedLimits']
+    > = new Map();
+
+    const big = png(1200, 2000);
+    const {session, events} = savedThread(
+      [big],
+      sent => (sent.length ? dimensionRefusal({}, said) : undefined),
+      undefined,
+      {learnedLimits},
+    );
+
+    await session.handle({type: 'session.message', text: 'go on'});
+    assert.equal(finished(events)?.status, 'completed');
+    assert.equal(learnedLimits.get('')?.edge, limit, said);
+  }
 });
 
 test('images left out on their own take no room from those that can be sent', async () => {

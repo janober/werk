@@ -1,5 +1,6 @@
 import {APICallError, RetryError, StreamProviderError} from 'ai';
 
+import type {ImageSize} from '../../intelligence/attachments.ts';
 import {errorMessage} from '../../shared/errors.ts';
 import {safetyPolicyError} from './safety.ts';
 
@@ -16,6 +17,15 @@ export function errorSource(err: unknown): 'sandbox' | 'safety' | undefined {
 
 /** What providers call a refused request when they give it no status: "invalid_request_error", "bad_request". */
 const REQUEST_ERROR = /\binvalid_|\bbad_request|\bcontext_length/i;
+/** The same for a refused key or sign-in, some of which also start with "invalid_": "invalid_api_key", "invalid_grant". */
+const SIGN_IN_ERROR = /api_key|auth|credential|_grant\b|_token\b/i;
+
+/** The status an error without one stands for, by what the provider calls it. */
+function statusOf(kind: string): number | undefined {
+  if (SIGN_IN_ERROR.test(kind)) return 401;
+
+  return REQUEST_ERROR.test(kind) ? 400 : undefined;
+}
 
 /**
  * An error a provider sent inside a reply it had already answered 200, as the error response it stands for, so it's
@@ -25,11 +35,8 @@ const REQUEST_ERROR = /\binvalid_|\bbad_request|\bcontext_length/i;
 export function streamedError(err: unknown): unknown {
   if (!StreamProviderError.isInstance(err)) return err;
   const {message, type, code, isRetryable} = err;
-  const statusCode =
-    err.statusCode ??
-    (REQUEST_ERROR.test(`${type ?? ''} ${code ?? ''}`) ? 400 : undefined);
-
-  if (statusCode === undefined) return err;
+  const statusCode = err.statusCode ?? statusOf(`${type ?? ''} ${code ?? ''}`);
+  if (statusCode === undefined || statusCode < 400) return err;
   const data = err.data as {error?: unknown; param?: unknown} | undefined;
   const {param} = (data?.error ?? data ?? {}) as {param?: unknown};
 
@@ -159,9 +166,12 @@ export function refusalText(err: APICallError): string {
 /**
  * The limits a provider named when it refused a request for its images, with a tenth taken off the bytes for what its
  * count includes and ours doesn't (headers, encoding); `edge` is an image's longest side in pixels. Empty when it named
- * none.
+ * none. `sent` are the sizes of the images sent: some name an image's own, with or without the limit it's over.
  */
-export function refusalLimits(err: unknown): {
+export function refusalLimits(
+  err: unknown,
+  sent: readonly ImageSize[] = [],
+): {
   images?: number;
   bytes?: number;
   edge?: number;
@@ -169,7 +179,8 @@ export function refusalLimits(err: unknown): {
   if (err instanceof ModelCallError) err = err.cause;
   if (RetryError.isInstance(err)) err = err.lastError;
   if (!APICallError.isInstance(err)) return {};
-  const said = refusalText(err);
+  // "8,000 pixels" is one number.
+  const said = refusalText(err).replace(/(\d),(?=\d{3}\b)/g, '$1');
   const limits: {images?: number; bytes?: number; edge?: number} = {};
   const size = BYTES_LIMIT.exec(said);
   if (size?.[1] && size[2])
@@ -186,9 +197,14 @@ export function refusalLimits(err: unknown): {
 
     if (count?.[1] && Number(count[1]) > 0) limits.images = Number(count[1]);
 
-    // The smallest: some name the image's own size too ("3220 pixels > 3000 pixels").
+    // The smallest: some name the image's own longest side too ("3220 pixels > 3000 pixels").
     const edges = [...said.matchAll(EDGE_LIMIT)]
-      .flatMap(([, width, height]) => [Number(width), Number(height ?? width)])
+      .map(([, width, height]) => [Number(width), Number(height ?? width)])
+      .filter(
+        ([w, h]) =>
+          !sent.some(({width, height}) => w === width && h === height),
+      )
+      .flat()
       .filter(edge => edge >= MIN_EDGE_LIMIT);
 
     if (edges.length) limits.edge = Math.min(...edges);

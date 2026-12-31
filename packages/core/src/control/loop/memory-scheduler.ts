@@ -703,18 +703,25 @@ export class MemoryScheduler {
     budget.unmeasure();
     if (!(await this.recoverFromOverflow(turnStart, true))) return undefined;
 
+    const added = messages.flatMap((m, i) => {
+      const {resume} = marksOf(m);
+
+      return resume && resume.from !== resumes[i]?.from ? [{i, resume}] : [];
+    });
+
     return () => {
-      const changed = messages.flatMap((m, i) =>
-        marksOf(m).resume?.from === resumes[i]?.from ? [] : [i],
+      // The turn may be long over by now: only what this added is taken back, where it's still there.
+      const changed = added.filter(
+        ({i, resume}) => marksOf(messages[i]).resume?.from === resume.from,
       );
 
-      for (const i of changed)
+      for (const {i} of changed)
         messages[i] = resumes[i]
           ? withResume(messages[i]!, resumes[i])
           : withoutResume(messages[i]!);
 
-      if (changed[0] === undefined) return;
-      this.host.changedFrom(changed[0]);
+      if (!changed[0]) return;
+      this.host.changedFrom(changed[0].i);
       this.host.checkpoint();
       budget.unmeasure();
     };

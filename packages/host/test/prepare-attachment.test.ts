@@ -58,3 +58,11 @@ test('a photo turned by its EXIF note stays upright once fitted', async () => {
   const {width, height} = await sharp(out.bytes).metadata();
   assert.deepEqual([width, height], [1045, 1568]);
 });
+
+test('an image too large to open is refused by name', async () => {
+  const data = await canvas(9000, 9000).png().toBuffer();
+  await assert.rejects(
+    prepare('poster.png', 'image/png', data),
+    /^Error: poster\.png: .*too large to open/,
+  );
+});

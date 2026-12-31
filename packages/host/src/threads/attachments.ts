@@ -126,10 +126,16 @@ export async function prepareAttachment(
       Math.max(checked.width, checked.height) > MAX_IMAGE_EDGE ||
       bytes.length > MAX_ANIMATION_BYTES
     )
-      ({bytes, mediaType} = await images.downscale(bytes, type, {
-        edge: MAX_IMAGE_EDGE,
-        maxBytes: MAX_IMAGE_BYTES,
-      }));
+      ({bytes, mediaType} = await images
+        .downscale(bytes, type, {
+          edge: MAX_IMAGE_EDGE,
+          maxBytes: MAX_IMAGE_BYTES,
+        })
+        .catch(err => {
+          // One of several attached: which one isn't known where this is shown.
+          const why = err instanceof Error ? err.message : String(err);
+          throw new Error(`${name}: ${why}`, {cause: err});
+        }));
   }
 
   return {

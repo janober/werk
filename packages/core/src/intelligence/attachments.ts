@@ -106,9 +106,15 @@ export function toolImageOutput(
   };
 }
 
+/** An image's size in pixels. */
+export interface ImageSize {
+  width: number;
+  height: number;
+}
+
 /** A stored file as a request takes it, or why it's left out and what the agent can do about that. */
 type LoadedFile =
-  | {bytes: Uint8Array; mediaType: string; longest: number}
+  | {bytes: Uint8Array; mediaType: string; size?: ImageSize}
   | {why: string; again?: string};
 
 /** What the provider refused: files by id, or every image or PDF when it didn't say which. */
@@ -142,19 +148,18 @@ async function loadFile(
 
   const bytes = await read(id).catch(() => undefined);
   if (!bytes) return {why: 'is no longer available'};
-  if (!image) return {bytes, mediaType, longest: 0};
+  if (!image) return {bytes, mediaType};
   const checked = validateImage(bytes, mediaType);
   if (!checked.ok) return {why: `was left out: ${checked.reason}`};
   const {width, height} = checked;
-  const longest = Math.max(width, height);
 
-  if (edge !== undefined && longest > edge)
+  if (edge !== undefined && Math.max(width, height) > edge)
     return {
       why: `is left out: it is ${width}x${height} pixels, and the model takes at most ${edge} on the longest side`,
       again: 'Call it again if you need to see it.',
     };
 
-  return {bytes, mediaType: checked.mediaType, longest};
+  return {bytes, mediaType: checked.mediaType, size: {width, height}};
 }
 
 /** The messages with attachment references replaced by their files, or by a note. Unchanged messages are reused. */
@@ -248,8 +253,7 @@ export interface FittedImages {
   sent: {images: number; bytes: number};
   /** How many of `sent.images` are PDFs. */
   pdfs: number;
-  /** The longest side among its images, in pixels. */
-  longest: number;
+  sizes: ImageSize[];
   /** How many images were left out to fit the limits on all of them together. */
   leftOut: number;
 }
@@ -302,7 +306,7 @@ export async function fitImages(
       bytes: sent.reduce((n, f) => n + f.bytes.length, 0),
     },
     pdfs: sent.filter(f => !IMAGE_TYPES.has(f.mediaType)).length,
-    longest: Math.max(0, ...sent.map(f => f.longest)),
+    sizes: sent.flatMap(f => f.size ?? []),
     leftOut: drop,
   };
 }

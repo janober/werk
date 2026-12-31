@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_IMAGES,
   fitImages,
   type ImageLimits,
+  type ImageSize,
 } from '../../intelligence/attachments.ts';
 import {modelView} from '../../intelligence/memory/index.ts';
 import type {ModelHarness} from '../../intelligence/models/harness/harness.ts';
@@ -35,8 +36,8 @@ export class RequestImages {
   lastSent = {images: 0, bytes: 0};
   /** How many of `lastSent.images` were PDFs. */
   private pdfsSent = 0;
-  /** The longest side among the images of the last request, in pixels. */
-  private longestSent = 0;
+  /** The sizes of the images of the last request, in pixels. */
+  private sizesSent: readonly ImageSize[] = [];
   /** Limits the provider named, by model; shared by a host's threads through `opts.learnedLimits`. */
   private readonly learned: Map<string, Partial<ImageLimits>>;
   /** Half of what was sent, for the rest of the turn, after a refusal for size that named no limit. */
@@ -97,7 +98,7 @@ export class RequestImages {
 
     this.lastSent = fitted.sent;
     this.pdfsSent = fitted.pdfs;
-    this.longestSent = fitted.longest;
+    this.sizesSent = fitted.sizes;
 
     return fitted.messages;
   }
@@ -144,12 +145,16 @@ export class RequestImages {
   }
 
   /**
-   * Keeps the longest side the provider named. Only one that an image just sent is over: any other number was read
-   * wrong, and would keep images from every thread on the model without fixing this one.
+   * Keeps the longest side the provider named. Only one that an image just sent is over, and not that image's own size:
+   * any other number was read wrong, and would keep images from every thread on the model.
    */
   private learnEdge(err: unknown): boolean {
-    const {edge} = refusalLimits(err);
-    if (edge === undefined || edge >= this.longestSent) return false;
+    const {edge} = refusalLimits(err, this.sizesSent);
+    if (
+      edge === undefined ||
+      !this.sizesSent.some(({width, height}) => Math.max(width, height) > edge)
+    )
+      return false;
     this.learn({edge});
 
     return true;

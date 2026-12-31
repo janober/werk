@@ -187,6 +187,11 @@ export class Session {
   private stepBudget?: NoteSource;
   /** The last turn ended with the provider refusing what the conversation holds; see `historyRefusal`. */
   private refusedBefore = false;
+  /**
+   * Takes back continuing from observations after a refusal, until a call goes through with it. Kept across turns: the
+   * one that did it may end first, on a rate limit or because the user stopped it.
+   */
+  private undoRecovery: (() => void) | undefined;
   /** Continuing from observations didn't get past a refusal, so it isn't tried again until a call goes through. */
   private recoveryFailed = false;
   /**
@@ -1057,8 +1062,6 @@ export class Session {
       let retryHint: string | undefined;
       /** Whether this step already recovered from a context overflow the provider reported despite our estimate. */
       let overflowRecovered = false;
-      /** Takes back this step's continuing from observations after a refusal, until a call goes through with it. */
-      let undoRecovery: (() => void) | undefined;
       let rerouteNotified = false;
       const readLoop =
         this.opts.readLoopGuard === false
@@ -1177,9 +1180,10 @@ export class Session {
             // Something in the history the provider won't take: sent again, it would refuse every message from now on.
             const refusal = historyRefusal(err);
 
-            if (undoRecovery && refusal) {
+            if (refusal && this.undoRecovery) {
               // It wasn't in what the observations replaced, so the agent gets the conversation back in full.
-              undoRecovery();
+              this.undoRecovery();
+              this.undoRecovery = undefined;
               this.recoveryFailed = true;
             } else if (
               !abort.signal.aborted &&
@@ -1187,9 +1191,10 @@ export class Session {
               (refusal === 'history' ||
                 (refusal === 'unclear' && this.refusedBefore))
             ) {
-              undoRecovery = await this.memory.recoverFromRefusal(turnStart);
+              this.undoRecovery =
+                await this.memory.recoverFromRefusal(turnStart);
 
-              if (undoRecovery) {
+              if (this.undoRecovery) {
                 step--;
                 continue;
               }
@@ -1201,7 +1206,7 @@ export class Session {
           }
 
           overflowRecovered = false;
-          undoRecovery = undefined;
+          this.undoRecovery = undefined;
           this.refusedBefore = false;
           this.recoveryFailed = false;
           // A reply that was cut short is saved with the end of its turn, so a saved one without calls is always whole.

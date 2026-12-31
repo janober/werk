@@ -19,14 +19,14 @@ const CONVERSATION_PATH =
 const CONVERSATION_PARAM = /^(?:messages|input|contents)\b/;
 /** How a refusal starts when it's about another part of the request, which no change to the conversation can fix. */
 const OTHER_PATH =
-  /^(?:tools|functions|system|model|max_(?:output_|completion_)?tokens|temperature|top_[pk]|thinking|reasoning|output_config|tool_choice|metadata)\b[\w.[\]]{0,200}\s?:/i;
+  /^(?:tools|functions|system|model|max_(?:output_|completion_)?tokens|temperature|top_[pk]|thinking|reasoning(?:_effort)?|output_config|tool_choice|metadata)\b[\w.[\]]{0,200}\s?:/i;
 
 /**
  * Refusals some providers answer 400 for that are about the account, the model's name or a setting. Not every one there
  * is: those missed are tried as something in the history once, and that is taken back when it doesn't help.
  */
 const ACCOUNT =
-  /credit balance|billing|insufficient (?:credits|funds|quota)|api key|\borganization\b|user location|(?:valid|unknown|invalid) model|\bmodel\b.{0,80}\b(?:not found|does not exist)/i;
+  /credit balance|billing|insufficient (?:credits|funds)|quota|spend(?:ing)? limit|api[ _]key|\borganization\b|user location|(?:valid|unknown|invalid) model|\bmodel\b.{0,80}\b(?:not found|does not exist)/i;
 const SETTING =
   /unsupported (?:parameter|value)|['"`]\w{1,60}['"`] (?:does not support|is not supported)/i;
 
@@ -56,6 +56,16 @@ function unwrap(err: unknown): unknown {
 /** The provider's message, no more of it than could say what's wrong. */
 const messageOf = (err: APICallError) => providerMessage(err).slice(0, 2_000);
 
+/** Whether a refusal is about the account or the model's name, by its message or its code ("insufficient_quota"). */
+function aboutAccount(err: APICallError): boolean {
+  const {code} =
+    (err.data as {error?: {code?: unknown}} | undefined)?.error ?? {};
+
+  return ACCOUNT.test(
+    `${messageOf(err)} ${typeof code === 'string' ? code : ''}`,
+  );
+}
+
 /** The request field an OpenAI-style error names, e.g. `messages[3].content[1].image_url`. */
 function paramOf(err: APICallError): string | undefined {
   const param = (err.data as {error?: {param?: unknown}} | undefined)?.error
@@ -82,7 +92,7 @@ export function refusedKind(err: unknown): 'image' | 'pdf' | undefined {
   if (
     OTHER_PATH.test(message) ||
     OTHER_PATH.test(`${paramOf(e) ?? ''}:`) ||
-    ACCOUNT.test(message)
+    aboutAccount(e)
   )
     return undefined;
 
@@ -97,8 +107,8 @@ export function refusedKind(err: unknown): 'image' | 'pdf' | undefined {
 interface NamedPart {
   /** The part named and everything it's inside of, innermost first; empty when the request has no such part. */
   trail: unknown[];
-  /** Whether it's in the newest message. */
-  latest: boolean;
+  /** Whether it's in a message before the newest one, as far as the request can tell. */
+  earlier: boolean;
 }
 
 const fieldOf = (value: unknown, key: string): unknown =>
@@ -120,8 +130,8 @@ function namedPart(err: APICallError): NamedPart | undefined {
   const [, field = '', index = '', rest = ''] = path;
   const list = fieldOf(err.requestBodyValues, field);
   const message = Array.isArray(list) ? list[Number(index)] : undefined;
-  if (message === undefined) return {trail: [], latest: false};
-  const latest = Number(index) === (list as unknown[]).length - 1;
+  if (message === undefined) return {trail: [], earlier: false};
+  const earlier = Number(index) < (list as unknown[]).length - 1;
   const trail: unknown[] = [message];
 
   for (const key of rest.split('.').filter(Boolean)) {
@@ -129,10 +139,10 @@ function namedPart(err: APICallError): NamedPart | undefined {
     if (next !== undefined) trail.unshift(next);
     // Anthropic also names the kind of each part on the way (`content.0.image.source`), which isn't a field. Anything
     // else that isn't there means the path is into another request than the one sent.
-    else if (fieldOf(trail[0], 'type') !== key) return {trail: [], latest};
+    else if (fieldOf(trail[0], 'type') !== key) return {trail: [], earlier};
   }
 
-  return {trail, latest};
+  return {trail, earlier};
 }
 
 /** The base64 of every file in a part of a request, as Anthropic and Google (`data`) and OpenAI (data URLs) take them. */
@@ -173,8 +183,9 @@ export function namedFile(err: unknown): Buffer | undefined {
 
 /**
  * Whether a request was refused for what the conversation holds, so sending it again would fail the same way for good:
- * `history` when the error says so, `unclear` when it doesn't say what was wrong or names the newest message, which may
- * be the only one at fault. Undefined for anything else: the key, the account, a tool's definition, a passing failure.
+ * `history` when the error says so, `unclear` when it doesn't say what was wrong, names the newest message, which may
+ * be the only one at fault, or one that isn't in the request. Undefined for anything else: the key, the account, a
+ * tool's definition, a passing failure.
  */
 export function historyRefusal(
   err: unknown,
@@ -185,9 +196,9 @@ export function historyRefusal(
   if (!APICallError.isInstance(e) || !REFUSED.has(e.statusCode ?? 0))
     return undefined;
   const named = namedPart(e);
-  if (named) return named.latest ? 'unclear' : 'history';
+  if (named) return named.earlier ? 'history' : 'unclear';
   const message = messageOf(e);
-  if ([OTHER_PATH, ACCOUNT, SETTING].some(other => other.test(message)))
+  if (OTHER_PATH.test(message) || SETTING.test(message) || aboutAccount(e))
     return undefined;
   const param = paramOf(e);
 

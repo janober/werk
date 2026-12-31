@@ -76,6 +76,8 @@ test('historyRefusal tells what the conversation holds from every other refusal'
     refusal("'temperature' does not support 0.2 with this model"),
     refusal('User location is not supported for the API use.'),
     refusal('This organization has been disabled.'),
+    refusal('You exceeded your current quota'),
+    refusal('reasoning_effort: Input should be low, medium or high'),
     refusal('Invalid API key', {status: 401}),
     refusal('Rate limited', {status: 429}),
     refusal('Overloaded', {status: 529}),
@@ -219,7 +221,15 @@ const BAD = 'POISON';
 /** A thread whose history holds something the provider refuses with `error` for as long as it's sent. */
 function poisoned(
   error: (prompt: ModelMessage[]) => Error,
-  {memory = true, always = false}: {memory?: boolean; always?: boolean} = {},
+  {
+    memory = true,
+    always = false,
+    onCall,
+  }: {
+    memory?: boolean;
+    always?: boolean;
+    onCall?: (call: number, signal?: AbortSignal) => Promise<void> | void;
+  } = {},
 ) {
   const events: CoreEvent[] = [];
   const prompts: string[] = [];
@@ -230,6 +240,7 @@ function poisoned(
       doStream: async options => {
         const prompt = JSON.stringify(options.prompt);
         prompts.push(prompt);
+        await onCall?.(prompts.length, options.abortSignal);
         if (always || prompt.includes(BAD))
           throw error(options.prompt as ModelMessage[]);
 
@@ -469,3 +480,71 @@ for (const [name, mediaType, refuse] of [
     assert.deepEqual(thread.sentFile, [true, false]);
     assert.equal((await thread.send('still there?')).status, 'completed');
   });
+
+test('a streamed sign-in error is never taken for a refused conversation', () => {
+  for (const error of [
+    inReply({message: 'Incorrect key provided', code: 'invalid_api_key'}),
+    inReply({
+      message: 'Incorrect key provided',
+      type: 'invalid_request_error',
+      code: 'invalid_api_key',
+    }),
+    inReply({message: 'Failed', type: 'invalid_authentication_error'}),
+    inReply({message: 'Token expired', code: 'invalid_grant'}),
+  ])
+    assert.equal(historyRefusal(streamedError(error)), undefined);
+
+  // Not a status an error response has.
+  const odd = inReply({message: 'odd', statusCode: 200});
+  assert.equal(streamedError(odd), odd);
+});
+
+test('a refusal naming a message that cannot be found is not blamed on the history', () => {
+  const at = (path: string) =>
+    streamedError(
+      inReply({message: `${path}: bad`, type: 'invalid_request_error'}),
+    );
+
+  // What was sent isn't known here, so neither is whether it's the newest message.
+  assert.equal(historyRefusal(at('messages.1.content')), 'unclear');
+  // Nor with a path into another request than ours.
+  assert.equal(
+    historyRefusal(refusal('messages.9.content: bad', {body: conversation})),
+    'unclear',
+  );
+});
+
+test('a recovery that no call confirmed is taken back when the next message is refused too', async () => {
+  let calls = 0;
+  const thread = poisoned(
+    () =>
+      ++calls === 2 ? refusal('Rate limited', {status: 429}) : inHistory(),
+    {always: true},
+  );
+
+  assert.equal((await thread.send('hello')).status, 'failed');
+  assert.equal(calls, 2);
+  assert.equal((await thread.send('again')).status, 'failed');
+  assert.equal(
+    thread.session.history.some(m => marksOf(m).resume),
+    false,
+  );
+});
+
+test('stopping a turn that was recovering leaves the next one free to recover', async () => {
+  const thread = poisoned(inHistory, {
+    onCall: (call, signal) => {
+      if (call !== 2) return;
+      void thread.session.handle({type: 'session.cancel'});
+
+      return new Promise((_, reject) => {
+        const stop = () => reject(new Error('aborted'));
+        if (signal?.aborted) stop();
+        else signal?.addEventListener('abort', stop);
+      });
+    },
+  });
+
+  assert.equal((await thread.send('hello')).status, 'cancelled');
+  assert.equal((await thread.send('hello again')).status, 'completed');
+});
