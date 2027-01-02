@@ -1,4 +1,4 @@
-import {type RefObject, useEffect} from 'react';
+import {type RefObject, useEffect, useRef, useState} from 'react';
 
 import {createBackSteps} from './back-steps';
 import {useLatest} from './hooks';
@@ -7,7 +7,7 @@ type Close = () => void;
 
 /** The phone layout's screens and pages, from the bottom up; null while another layout is shown. */
 let screens: RefObject<readonly Close[]> | null = null;
-/** The open sheets and dialogs, which are always over the screens, in the order they opened. */
+/** The open sheets, dialogs, menus and pickers, which are always over the screens, in the order they opened. */
 let overlays: RefObject<Close>[] = [];
 
 /** Everything Back can close, from the bottom up. Only the phone layout gives Back this job. */
@@ -73,7 +73,7 @@ export function useBackSteps(layers: readonly Close[]): void {
   useEffect(syncSoon, [layers.length]);
 }
 
-/** Gives an open sheet or dialog its own step, so Back closes it and leaves what's under it. */
+/** Gives an open overlay (a sheet, dialog, menu or picker) its own step, so Back closes it and leaves what's under it. */
 export function useOverlayBackStep(open: boolean, onClose: Close): void {
   const close = useLatest(onClose);
 
@@ -87,4 +87,47 @@ export function useOverlayBackStep(open: boolean, onClose: Close): void {
       syncSoon();
     };
   }, [open, close]);
+}
+
+/**
+ * The same for a Base UI dialog, menu or popover, controlled or not: spread the result over its root's props. Back
+ * closes it as any other way of closing does, so `onOpenChange` can refuse.
+ */
+export function usePopupBackStep<Details extends {isCanceled: boolean}>({
+  open,
+  defaultOpen = false,
+  onOpenChange,
+}: {
+  open?: boolean;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean, details: Details) => void;
+}) {
+  const actionsRef = useRef<{close: Close; unmount: Close} | null>(null);
+  // What an uncontrolled one shows, which only it knows otherwise.
+  const [own, setOwn] = useState(defaultOpen);
+  useOverlayBackStep(open ?? own, () => actionsRef.current?.close());
+
+  return {
+    actionsRef,
+    onOpenChange: (next: boolean, details: Details) => {
+      onOpenChange?.(next, details);
+      if (!details.isCanceled) setOwn(next);
+    },
+  };
+}
+
+/** The same for a Base UI select or combobox, which has no action to close it: this holds whether it's open. */
+export function usePickerBackStep<Details extends {isCanceled: boolean}>(
+  onOpenChange?: (open: boolean, details: Details) => void,
+) {
+  const [open, setOpen] = useState(false);
+  useOverlayBackStep(open, () => setOpen(false));
+
+  return {
+    open,
+    onOpenChange: (next: boolean, details: Details) => {
+      onOpenChange?.(next, details);
+      if (!details.isCanceled) setOpen(next);
+    },
+  };
 }

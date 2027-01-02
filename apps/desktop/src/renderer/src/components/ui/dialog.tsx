@@ -4,15 +4,11 @@ import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { KeyHint } from "@/components/ui/command"
-import { useOverlayBackStep } from "@/lib/use-back-steps"
+import { usePopupBackStep } from "@/lib/use-back-steps"
 import { XIcon } from "lucide-react"
 
-function Dialog({ open = false, ...props }: Omit<DialogPrimitive.Root.Props, "actionsRef" | "defaultOpen">) {
-  const actions = React.useRef<DialogPrimitive.Root.Actions | null>(null)
-  // On a phone the system's Back closes the dialog, which can refuse as it can for any other way of closing it.
-  useOverlayBackStep(open, () => actions.current?.close())
-
-  return <DialogPrimitive.Root data-slot="dialog" open={open} actionsRef={actions} {...props} />
+function Dialog(props: Omit<DialogPrimitive.Root.Props, "actionsRef">) {
+  return <DialogPrimitive.Root data-slot="dialog" {...props} {...usePopupBackStep(props)} />
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
