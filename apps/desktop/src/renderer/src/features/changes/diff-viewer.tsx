@@ -1,4 +1,5 @@
 import {PencilIcon, XIcon} from 'lucide-react';
+import {Gesture} from 'monaco-editor/esm/vs/base/browser/touch';
 import {
   type ReactNode,
   useEffect,
@@ -166,6 +167,9 @@ export function DiffViewer(props: Props) {
     let folded = true;
     const hostEl = host.current!;
     hostEl.style.visibility = 'hidden';
+    // Monaco takes every touch to scroll itself, but here it's as tall as its content and the page scrolls. Left to
+    // the browser, a swipe scrolls the page and a tap acts as a click.
+    const touches = Gesture.ignoreTarget(hostEl);
 
     const reveal = () => {
       if (revealed || !folded || hostEl.clientWidth === 0) return;
@@ -478,6 +482,16 @@ export function DiffViewer(props: Props) {
       monaco.editor.MouseTargetType.CONTENT_EMPTY,
     ];
 
+    // A tap also sends mouse events, and the pointer then "leaves" at once, so touch gets its own way to comment.
+    let touching = false;
+
+    const onPointer = (e: PointerEvent) => {
+      touching = e.pointerType === 'touch';
+    };
+
+    hostEl.addEventListener('pointerdown', onPointer, true);
+    hostEl.addEventListener('pointermove', onPointer, true);
+
     const wireCommenting = (
       targetEditor: monaco.editor.ICodeEditor,
       model: monaco.editor.ITextModel,
@@ -490,12 +504,10 @@ export function DiffViewer(props: Props) {
       const dragRange = targetEditor.createDecorationsCollection();
       let drag: {from: number; to: number} | null = null;
 
-      targetEditor.onMouseMove(e => {
-        if (!latest.current.onStartDraft) return;
-        const line = e.target.position?.lineNumber;
-        if (drag) return glyph.clear();
+      const showPlus = (target: monaco.editor.IMouseTarget | null) => {
+        const line = target?.position?.lineNumber;
 
-        if (line && hoverable.includes(e.target.type)) {
+        if (line && hoverable.includes(target.type)) {
           glyph.set([
             {
               range: new monaco.Range(line, 1, line, 1),
@@ -505,9 +517,17 @@ export function DiffViewer(props: Props) {
         } else {
           glyph.clear();
         }
+      };
+
+      targetEditor.onMouseMove(e => {
+        if (touching || !latest.current.onStartDraft) return;
+        if (drag) return glyph.clear();
+        showPlus(e.target);
       });
 
-      targetEditor.onMouseLeave(() => glyph.clear());
+      targetEditor.onMouseLeave(() => {
+        if (!touching) glyph.clear();
+      });
 
       const showDrag = () => {
         if (!drag) return dragRange.clear();
@@ -566,7 +586,36 @@ export function DiffViewer(props: Props) {
         });
       };
 
+      // A tap on a line shows its "+"; a tap beside the line, on the "+" or the number, comments on it. Monaco doesn't
+      // report touches as presses on phones, so this listens to the click itself.
+      const onTap = (e: MouseEvent) => {
+        if (!touching || !latest.current.onStartDraft) return;
+        const target = targetEditor.getTargetAtClientPoint(
+          e.clientX,
+          e.clientY,
+        );
+
+        const line = target?.position?.lineNumber;
+
+        if (
+          line &&
+          (target.type === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS ||
+            target.type ===
+              monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS)
+        ) {
+          glyph.clear();
+          drag = {from: line, to: line};
+          finishDrag();
+        } else {
+          showPlus(target);
+        }
+      };
+
+      const node = targetEditor.getDomNode();
+      node?.addEventListener('click', onTap);
+
       targetEditor.onMouseDown(e => {
+        if (touching) return;
         const onPlus =
           e.target.type ===
             monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS &&
@@ -597,6 +646,7 @@ export function DiffViewer(props: Props) {
       window.addEventListener('mouseup', finishDrag);
 
       return () => {
+        node?.removeEventListener('click', onTap);
         window.removeEventListener('mouseup', finishDrag);
         window.removeEventListener('mousemove', onDragMove);
       };
@@ -774,7 +824,9 @@ export function DiffViewer(props: Props) {
       });
     };
 
-    const onLeave = () => setRemovedPlus(null);
+    const onLeave = () => {
+      if (!touching) setRemovedPlus(null);
+    };
 
     const blockMenu = (e: MouseEvent) => {
       if (
@@ -801,6 +853,9 @@ export function DiffViewer(props: Props) {
 
     return () => {
       disposed = true;
+      touches.dispose();
+      hostEl.removeEventListener('pointerdown', onPointer, true);
+      hostEl.removeEventListener('pointermove', onPointer, true);
       resizeObserver.disconnect();
       relayout.current = null;
 
