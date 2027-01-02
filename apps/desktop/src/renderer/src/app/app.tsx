@@ -148,7 +148,12 @@ import {
   observationsAt,
   windowAt,
 } from '@/features/context-meter';
-import {FEATURE_FLAGS, useFeatureFlag} from '@/features/feature-flags';
+import {
+  FEATURE_FLAGS,
+  receiveFeatureFlags,
+  useFeatureFlag,
+  useFeatureFlags,
+} from '@/features/feature-flags';
 import {
   FeedbackDialog,
   openFeedback,
@@ -171,6 +176,7 @@ import {
   MentionDirectoryContext,
   useMentionApps,
 } from '@/features/mentions';
+import {INBOX, type MobileScreen} from '@/features/mobile/mobile-types';
 import {
   isModEnabledForWorkspace,
   ModComposerBanner,
@@ -323,6 +329,7 @@ import {
   useNewTabPlacements,
 } from '@/lib/new-tab-placement';
 import {showNotice} from '@/lib/notify';
+import {setPageShow, useShownOn} from '@/lib/page-show';
 import {
   newThreadKey,
   openPlace,
@@ -349,13 +356,18 @@ import {cn} from '@/lib/utils';
 import {useVimMode} from '@/lib/vim-mode';
 import {WebLinkContext} from '@/lib/web-link-context';
 
-import {pathOf} from './address';
 import {type AppActionId, appActions} from './app-actions';
 import {AppLoading} from './app-loading';
 import {AppRail, type RailView} from './app-rail';
 import {buildStripItems} from './build-strip-items';
+import {canGoTo} from './can-go-to';
 import {MainPage, type MainPageKind, NewArtifact} from './main-page';
-import {isHubPage, type NavLocation, sameNavPlace} from './nav-location';
+import {
+  hidesPlace,
+  type NavLocation,
+  type NavPlace,
+  showKeyOf,
+} from './nav-location';
 import type {PanelShortcut} from './panel-shortcut';
 import {
   BAR_POSITIONS,
@@ -397,6 +409,7 @@ import {useModThreadDraft} from './use-mod-thread-draft';
 import {useModUiEffects} from './use-mod-ui-effects';
 import type {NavOptions, useNavHistory} from './use-nav-history';
 import {useNextNeedy} from './use-next-needy';
+import {usePhoneScreen} from './use-phone-screen';
 import {usePlace} from './use-place';
 import {useRightPanel} from './use-right-panel';
 import {useScrollFade} from './use-scroll-fade';
@@ -523,6 +536,7 @@ export function App() {
   const voiceControlOn = useFeatureFlag('voiceControl');
   const modsOn = useFeatureFlag('mods');
   const projectsOn = useFeatureFlag('projects');
+  const {enabled} = useFeatureFlags();
   const availableSettingsTabs = useSettingsTabs();
   // A tab whose feature flag is off (e.g. Cloud, opened from an old error) shows Feature flags, where it's turned on.
   const settingsTab = tabToOpen<SettingsTabId>(
@@ -754,6 +768,7 @@ export function App() {
     rewind,
   } = useAppState({
     onSettingsLoaded: s => {
+      receiveFeatureFlags(s);
       if (s.models.every(m => m.keySource === 'missing')) setOnboarding(true);
       // After a factory reset, setup shows even when a key in the environment already connects a model.
       void local
@@ -2097,97 +2112,137 @@ export function App() {
   }, [workspace, editor, dispatch]);
 
   // And a bot's settings when the bot is, which a link can still lead to.
-  const isBotGone = (id: string | null | undefined) =>
-    Boolean(id && botsView && !botsView.bots.some(b => b.id === id));
+  const editedBot = coverOf(view, 'hub')?.hub.id;
+  const editedBotGone =
+    Boolean(editedBot && botsView) &&
+    !botsView?.bots.some(b => b.id === editedBot);
 
-  const editedBotGone = isBotGone(coverOf(view, 'hub')?.hub.id);
   useEffect(() => {
     if (editedBotGone) dispatch({type: 'uncover', kind: 'hub'});
   }, [editedBotGone, dispatch]);
 
+  // And Tasks when it's turned off, which would leave Settings in its place.
+  const tasksGone =
+    Boolean(settings) && !todosOn && railCover?.page === 'todos';
+  useEffect(() => {
+    if (tasksGone) dispatch({type: 'uncover', kind: 'rail'});
+  }, [tasksGone, dispatch]);
+
   const navHistoryRef = useRef<ReturnType<typeof useNavHistory> | null>(null);
   const activeEditorSelection = useActiveEditorSelection();
 
-  const here: NavLocation = {
+  const openWorkspaceId =
+    (!session?.threadId && workspace?.activeWorkspaceId) || null;
+
+  const openPlaceNow: NavPlace = {
     thread: session?.threadId ?? null,
-    overview:
-      workspace?.overview && !session?.threadId
-        ? (workspace.activeWorkspaceId ?? null)
-        : null,
-    groupId: overviewOpen && groupPage ? overviewGroup.id : null,
-    // By the host's word even with the feature off, or opening it would be waited for without end.
-    board:
-      workspace?.board && !session?.threadId
-        ? (workspace.activeWorkspaceId ?? null)
-        : null,
-    draft:
-      !session?.threadId && !workspace?.overview && !workspace?.board
-        ? (workspace?.activeWorkspaceId ?? null)
-        : null,
+    overview: workspace?.overview ? openWorkspaceId : null,
+    board: boardOpen ? openWorkspaceId : null,
+    draft: workspace?.overview || boardOpen ? null : openWorkspaceId,
+  };
+
+  // The page over the conversation, if one is open.
+  const openedPage =
+    front ?? (view.page.kind === 'conversation' ? null : view.page);
+
+  const [phoneScreen, setPhoneScreen] = usePhoneScreen({
+    phone: isMobile,
+    place: openPlaceNow,
+    page: openedPage,
+    workspaces: listed?.workspaces,
+  });
+
+  const openGroupId = overviewOpen && groupPage ? overviewGroup.id : null;
+
+  const here: NavLocation = {
+    ...openPlaceNow,
+    groupId: openGroupId,
     view,
+    screen: phoneScreen,
     settingsTab,
-    settingsProvider,
+    settingsProvider:
+      settings?.credentials.find(c => c.id === settingsProvider)?.id ?? null,
+    mod: mods.inspectorOpen ? mods.selectedId : null,
     memoryView,
     todosView: todos.view,
+    task: todos.inspectorOpen ? todos.selectedId : null,
+    pad: scratchpad.padId,
+    show: useShownOn(
+      showKeyOf({view, overview: openPlaceNow.overview, groupId: openGroupId}),
+    ),
   };
 
   const navigation: NavOptions = {
     location: here,
     // The host sends the workspace first, naming the thread whose session is still to come.
     moving: (workspace?.activeThreadId ?? null) !== here.thread,
-    exists: l => {
-      const tab = l.view.tab;
-      const projectEditor = coverOf(l.view, 'workspace')?.editor;
-
-      // Overview, Board and a new thread's page reopen while their project is there. Having none of them open, as before
-      // the first workspace, can't be reopened, so it's only reachable while that's still so. The Bots pages don't need
-      // theirs: they come back over whatever thread is open.
-      return (
-        (isHubPage(l) ||
-          (l.overview
-            ? (workspace?.workspaces.some(
-                p =>
-                  p.id === l.overview &&
-                  (!l.groupId ||
-                    (projectsOn &&
-                      (l.groupId === 'default' ||
-                        p.groups?.some(g => g.id === l.groupId)))),
-              ) ?? false)
-            : l.board
-              ? boardOn &&
-                (workspace?.workspaces.some(p => p.id === l.board) ?? false)
-              : l.draft
-                ? (workspace?.workspaces.some(p => p.id === l.draft) ?? false)
-                : l.thread
-                  ? (workspace?.threads.some(t => t.id === l.thread) ?? false)
-                  : sameNavPlace(l, here))) &&
-        !isBotGone(coverOf(l.view, 'hub')?.hub.id) &&
-        (tab === null || l.thread !== session?.threadId || tabs.tabOpen(tab)) &&
-        (!projectEditor?.workspaceId ||
-          (workspace?.workspaces.some(
-            p => p.id === projectEditor.workspaceId,
-          ) ??
-            false))
-      );
-    },
+    phone: isMobile,
+    enabled,
+    exists: l =>
+      canGoTo(l, {
+        here,
+        phone: isMobile,
+        workspaces: workspace?.workspaces ?? [],
+        threads: workspace?.threadsTruncated ? undefined : workspace?.threads,
+        enabled,
+        tabOpen: tabs.tabOpen,
+        bots: botsView?.bots,
+        modPages: modsOn && !modUi.loaded ? undefined : workspaceModRailPages,
+        providers: settings?.credentials ?? [],
+        tasks: todos.snapshot?.tasks,
+        pads: scratchpad.allPads,
+      }),
     restore: l => {
-      if (l.overview && !isHubPage(l))
+      setPhoneScreen(l.screen);
+      if (l.overview && !hidesPlace(l))
         restoreGroupPage(l.overview, projectsOn ? l.groupId : null);
+      const showKey = showKeyOf(l);
+      if (showKey) setPageShow(showKey, l.show);
       setSettingsTab(l.settingsTab as SettingsTabId);
       setSettingsProvider(l.settingsProvider);
       setUpdatesSource('settings');
+      mods.selectMod(l.mod);
       setMemoryView(l.memoryView as MemoryView);
       todos.setView(l.todosView as TodosView);
+      todos.selectTask(l.task);
+      const rail = coverOf(l.view, 'rail')?.page;
+      if (rail === 'scratchpad' && l.pad !== scratchpad.padId)
+        scratchpad.openTarget({padId: l.pad});
+      if (rail === 'bots') column.openBots();
+      if (rail === 'threads') column.openHome();
       const tab = l.view.tab && tabs.tabOpen(l.view.tab) ? l.view.tab : null;
-      if (coverOf(l.view, 'rail')?.page === 'bots') column.openBots();
-      if (coverOf(l.view, 'rail')?.page === 'threads') column.openHome();
       dispatch({type: 'restore', view: {...l.view, tab}});
 
       if (l.view.page.kind === 'changes' || l.view.under?.kind === 'changes')
         showPanelForReview();
     },
     inView: panes.panes.map(p => (p.front === CHAT ? null : p.front)),
-    inBrowser: !isMobile,
+  };
+
+  /** Closes the pages over the conversation, then runs `then`: later, when unsaved changes are asked about first. */
+  const closePages = (then?: () => void) =>
+    dispatch({type: 'leave'}, () => {
+      for (const page of [view.page, view.under])
+        if (page) closePage(page.kind);
+      then?.();
+    });
+
+  const showPhoneScreen = (next: MobileScreen) =>
+    closePages(() => setPhoneScreen(next));
+
+  /** The phone layout's own Back: to the screen this one was opened from, however many steps ago that was. */
+  const leavePhoneScreen = () => {
+    const backTo = (fits: (l: NavLocation) => boolean) =>
+      navHistoryRef.current?.backTo(fits) ?? false;
+
+    if (here.screen.kind === 'workspace') {
+      if (!backTo(l => l.screen.kind === 'list'))
+        showPhoneScreen({kind: 'list', tab: 'workspaces'});
+    } else if (!front && openedPage) {
+      closePages();
+    } else if (!backTo(l => l.screen.kind !== 'content')) {
+      showPhoneScreen(INBOX);
+    }
   };
 
   // Cmd+P opens a file by name, whenever a project is open.
@@ -8362,14 +8417,9 @@ export function App() {
                       dispatch({type: 'cover', cover: {kind: 'usage'}})
                     }
                     onOpenPalette={() => palette.current?.open()}
-                    path={pathOf(here)}
-                    onLeaveCovers={() => {
-                      dispatch({type: 'leave'});
-                      if (showingChanges) closePage('changes');
-                      if (showingConflicts) closePage('conflicts');
-                      if (showingContextPage) closePage('context');
-                      if (showingNewArtifact) closePage('new-artifact');
-                    }}
+                    screen={here.screen}
+                    onScreen={showPhoneScreen}
+                    onBack={leavePhoneScreen}
                     onOpenConflicts={openConflicts}
                     onOpenTerminal={target => void openArtifactsAt(target)}
                     onReviewAll={() => openPage({kind: 'changes', all: true})}

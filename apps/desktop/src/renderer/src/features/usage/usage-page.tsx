@@ -23,6 +23,7 @@ import {BotFace} from '@/features/bots/bot-face';
 import {isSubscriptionCredential} from '@/features/settings/credential-state';
 import {ProjectGlyph} from '@/features/workspaces';
 import {subscriptionCostNote, usd, usdCents} from '@/lib/cost';
+import {USAGE_PAGE, usePageShow} from '@/lib/page-show';
 import {moveTabFocus} from '@/lib/tab-keys';
 import {telemetry} from '@/lib/telemetry';
 import {cn} from '@/lib/utils';
@@ -79,6 +80,7 @@ const RANGE_OPTIONS = [
 ] as const;
 
 type Range = (typeof RANGE_OPTIONS)[number]['value'];
+const RANGES = RANGE_OPTIONS.map(opt => opt.value);
 type BreakdownDimension = 'models' | 'projects' | 'bots' | 'kinds';
 
 function isHourlyRange(range: Range): range is '24h' | 'today' {
@@ -230,7 +232,7 @@ function Explorer({
     return names;
   }, [settings]);
 
-  const [range, setRange] = useState<Range>('30');
+  const [range, setRange] = usePageShow<Range>(USAGE_PAGE, RANGES, '30');
   const [workspaceId, setProjectId] = useState<string | null>(null);
   const [botId, setBotId] = useState<string | null>(null);
   const [modelName, setModelName] = useState<string | null>(null);

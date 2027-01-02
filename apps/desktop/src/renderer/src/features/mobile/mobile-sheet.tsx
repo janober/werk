@@ -10,6 +10,7 @@ import {
 import {createPortal} from 'react-dom';
 
 import {useReducedMotion} from '@/lib/accessibility';
+import {useClosedByBack} from '@/lib/back-layers';
 import {useLatest} from '@/lib/hooks';
 import {cn} from '@/lib/utils';
 
@@ -41,6 +42,7 @@ export function MobileSheet({
 }): ReactNode {
   const titleId = useId();
   const close = useLatest(onClose);
+  useClosedByBack(open, onClose);
   const reduced = useReducedMotion();
   const [rendered, setRendered] = useState(open);
   const [visible, setVisible] = useState(false);

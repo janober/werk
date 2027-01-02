@@ -43,6 +43,7 @@ import {
 import {NEED_DOT} from '@/features/sidebar/thread-needs';
 import {ThreadStatusMark} from '@/features/sidebar/thread-row';
 import {host} from '@/lib/host';
+import {BOTS_PAGE, usePageShow} from '@/lib/page-show';
 import {relativeTime} from '@/lib/relative-time';
 import {cn} from '@/lib/utils';
 
@@ -65,7 +66,8 @@ import {
 } from './run-routine';
 import type {BotsLoadStatus} from './use-bots';
 
-export type BotsOverviewTab = 'all' | 'waiting' | 'routines';
+const TABS = ['all', 'waiting', 'routines'] as const;
+type BotsOverviewTab = (typeof TABS)[number];
 
 const EMPTY_BOTS: readonly Bot[] = [];
 const TREE_INDENT = 20;
@@ -247,7 +249,7 @@ export function BotsOverviewPage({
   onRunBotRoutine: (bot: Bot, routine: BotRoutine) => void;
 }) {
   const work = useContext(BotWorkContext);
-  const [tab, setTab] = useState<BotsOverviewTab>('all');
+  const [tab, setTab] = usePageShow(BOTS_PAGE, TABS, 'all');
   const [query, setQuery] = useState('');
 
   const bots = botsView?.bots ?? EMPTY_BOTS;

@@ -27,8 +27,6 @@ import {
   useState,
 } from 'react';
 
-import {HOME} from '@/app/address';
-import {browserHistory} from '@/app/browser-history';
 import type {PanelTab} from '@/app/panel-state';
 import {ComposeIcon} from '@/components/icons';
 import {
@@ -45,13 +43,7 @@ import {type SettingsTabId, useSettingsTabs} from '@/features/settings';
 import {NEED_DOT, sideNeed} from '@/features/sidebar/thread-needs';
 import {type ProjectTabId, useProjectTabs} from '@/features/workspaces';
 import {archiveThreads} from '@/lib/archive';
-import {
-  host,
-  NEW_THREAD_EVENT,
-  OPEN_BOARD_EVENT,
-  OPEN_OVERVIEW_EVENT,
-  OPEN_THREAD_EVENT,
-} from '@/lib/host';
+import {host} from '@/lib/host';
 import type {Place} from '@/lib/places';
 import {cn} from '@/lib/utils';
 
@@ -122,8 +114,9 @@ export function MobileShell({
   onOpenSettings,
   onOpenUsage,
   onOpenPalette,
-  path,
-  onLeaveCovers,
+  screen,
+  onScreen,
+  onBack,
   onOpenConflicts,
   onReviewAll,
   onOpenContext,
@@ -202,9 +195,10 @@ export function MobileShell({
   onOpenSettings: (tab?: SettingsTabId) => void;
   onOpenUsage: () => void;
   onOpenPalette: () => void;
-  /** The address of what the content screen shows. */
-  path: string;
-  onLeaveCovers: () => void;
+  screen: MobileScreen;
+  onScreen: (screen: MobileScreen) => void;
+  /** Leaves the screen for the one it was opened from. */
+  onBack: () => void;
   onOpenConflicts?: (target: Place) => void;
   onOpenTerminal?: (target: Place) => void;
   onReviewAll?: () => void;
@@ -231,18 +225,11 @@ export function MobileShell({
   onBotSheetOpenChange: (open: boolean) => void;
   mainContent: ReactNode;
 }): ReactNode {
+  // The lists stay mounted under the other screens, on the tab they were left on.
   const [tab, setTab] = useState<MobileTab>('inbox');
-  // An address that names a place starts on it; the lists are at home.
-  const [screen, setScreen] = useState<MobileScreen>(() =>
-    (browserHistory()?.path() ?? HOME) === HOME ? 'root' : 'content',
-  );
+  if (screen.kind === 'list' && screen.tab !== tab) setTab(screen.tab);
+  const showTab = (next: MobileTab) => onScreen({kind: 'list', tab: next});
 
-  useEffect(() => {
-    browserHistory()?.rename(screen === 'content' ? path : HOME);
-  }, [screen, path]);
-
-  const [returnToProject, setReturnToProject] = useState(false);
-  const [viewedProjectId, setViewedProjectId] = useState<string | null>(null);
   const [recentLimit, setRecentLimit] = useState(RECENT_PAGE);
   const [origin, setOrigin] = useState<ThreadOrigin>('cloud');
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('all');
@@ -281,8 +268,6 @@ export function MobileShell({
   // Preserve scroll position of each root tab when navigating away & back.
   const rootScrollRef = useRef<HTMLDivElement>(null);
   const scrollByTabRef = useRef<Partial<Record<MobileTab, number>>>({});
-  const historyDepthRef = useRef(0);
-  const suppressPushRef = useRef(false);
 
   const isCloudOnly = !host.capabilities.local;
 
@@ -297,166 +282,14 @@ export function MobileShell({
     hubTitle !== null ||
     isThreadSubPage;
 
-  // Push browser history state when entering project/content screens so
-  // native mobile swipe-back & browser Back navigate inside the app.
-  const navigateScreen = useCallback((next: MobileScreen) => {
-    setScreen(prev => {
-      if (prev === next) return prev;
-
-      if (next !== 'root' && !suppressPushRef.current) {
-        try {
-          window.history.pushState({loopMobileScreen: next}, '');
-          historyDepthRef.current += 1;
-        } catch {
-          // Ignore in sandboxed iframe previews where pushState may be restricted.
-        }
-      }
-
-      return next;
-    });
-  }, []);
-
-  useEffect(() => {
-    const onPopState = () => {
-      if (gitSheetOpen) {
-        setGitSheetOpen(false);
-
-        return;
-      }
-
-      if (toolsSheetOpen) {
-        setToolsSheetOpen(false);
-
-        return;
-      }
-
-      if (botSheetOpen) {
-        setBotSheetOpen(false);
-
-        return;
-      }
-
-      if (railNavOpen) {
-        setRailNavOpen(false);
-
-        return;
-      }
-
-      if (actionsTarget) {
-        setActionsTarget(null);
-
-        return;
-      }
-
-      if (historyDepthRef.current > 0) {
-        historyDepthRef.current -= 1;
-      }
-
-      suppressPushRef.current = true;
-
-      if (screen === 'content') {
-        if (isThreadSubPage) {
-          onLeaveCovers();
-        } else {
-          if (anyCoverActive) onLeaveCovers();
-          setScreen(returnToProject && viewedProjectId ? 'project' : 'root');
-          setReturnToProject(false);
-        }
-      } else if (screen === 'project') {
-        setScreen('root');
-      }
-
-      suppressPushRef.current = false;
-    };
-
-    window.addEventListener('popstate', onPopState);
-
-    return () => window.removeEventListener('popstate', onPopState);
-  }, [
-    screen,
-    isThreadSubPage,
-    anyCoverActive,
-    returnToProject,
-    viewedProjectId,
-    gitSheetOpen,
-    toolsSheetOpen,
-    setToolsSheetOpen,
-    botSheetOpen,
-    setBotSheetOpen,
-    railNavOpen,
-    actionsTarget,
-    onLeaveCovers,
-  ]);
-
   // Restore scroll position when returning to root or switching root tabs.
   useEffect(() => {
-    if (screen !== 'root') return;
+    if (screen.kind !== 'list') return;
     const el = rootScrollRef.current;
     if (!el) return;
     const saved = scrollByTabRef.current[tab] ?? 0;
     el.scrollTop = saved;
-  }, [screen, tab]);
-
-  useEffect(() => {
-    if (anyCoverActive) navigateScreen('content');
-  }, [anyCoverActive, navigateScreen]);
-
-  const prevSubPageRef = useRef(false);
-
-  // Push a history entry when opening a thread sub-page (context, changes,
-  // conflicts) while already on the content screen so swipe-back returns to
-  // the thread instead of leaving it.
-  useEffect(() => {
-    const wasSubPage = prevSubPageRef.current;
-    prevSubPageRef.current = isThreadSubPage;
-
-    if (
-      wasSubPage ||
-      !isThreadSubPage ||
-      screen !== 'content' ||
-      suppressPushRef.current
-    ) {
-      return;
-    }
-
-    try {
-      window.history.pushState({loopMobileScreen: 'subpage'}, '');
-      historyDepthRef.current += 1;
-    } catch {
-      // Ignore in sandboxed iframe previews where pushState may be restricted.
-    }
-  }, [isThreadSubPage, screen]);
-
-  useEffect(() => {
-    const onOpen = () => {
-      setScreen(prev => {
-        if (prev === 'project') setReturnToProject(true);
-
-        if (prev !== 'content') {
-          try {
-            window.history.pushState({loopMobileScreen: 'content'}, '');
-            historyDepthRef.current += 1;
-          } catch {
-            // ignore
-          }
-        }
-
-        return 'content';
-      });
-    };
-
-    window.addEventListener(OPEN_THREAD_EVENT, onOpen);
-    window.addEventListener(NEW_THREAD_EVENT, onOpen);
-    window.addEventListener(OPEN_OVERVIEW_EVENT, onOpen);
-    window.addEventListener(OPEN_BOARD_EVENT, onOpen);
-
-    return () => {
-      window.removeEventListener(OPEN_THREAD_EVENT, onOpen);
-      window.removeEventListener(NEW_THREAD_EVENT, onOpen);
-      window.removeEventListener(OPEN_OVERVIEW_EVENT, onOpen);
-      window.removeEventListener(OPEN_BOARD_EVENT, onOpen);
-    };
-  }, []);
+  }, [screen.kind, tab]);
 
   const settingsTabs = useSettingsTabs();
   const projectTabs = useProjectTabs();
@@ -542,141 +375,38 @@ export function MobileShell({
     );
   }, [botThreads, botsView]);
 
-  const viewedProject = useMemo(
-    () =>
-      (viewedProjectId ? projectById.get(viewedProjectId) : undefined) ??
-      project ??
-      listedWorkspace.workspaces[0],
-    [viewedProjectId, projectById, project, listedWorkspace.workspaces],
-  );
+  const viewedProject =
+    screen.kind === 'workspace' ? projectById.get(screen.id) : undefined;
 
   const openThreadItem = useCallback(
-    (threadId: string, fromProject = false) => {
+    (threadId: string) => {
       void host.openThread(threadId);
       onOpenThread(threadId);
-      setReturnToProject(fromProject);
-      navigateScreen('content');
     },
-    [onOpenThread, navigateScreen],
+    [onOpenThread],
   );
 
-  const startNewThread = useCallback(
-    (fromProject = false, targetProjectId?: string) => {
-      const targetId =
-        targetProjectId ??
-        (fromProject
-          ? viewedProject?.id
-          : (project?.id ?? listedWorkspace.workspaces[0]?.id));
+  const startNewThread = (workspaceId?: string) =>
+    onNewThread(
+      workspaceId ?? project?.id ?? listedWorkspace.workspaces[0]?.id,
+      undefined,
+      isCloudOnly ? 'cloud' : undefined,
+    );
 
-      onNewThread(targetId, undefined, isCloudOnly ? 'cloud' : undefined);
-      setReturnToProject(fromProject);
-      navigateScreen('content');
-    },
-    [
-      viewedProject?.id,
-      project?.id,
-      listedWorkspace.workspaces,
-      onNewThread,
-      isCloudOnly,
-      navigateScreen,
-    ],
-  );
-
-  const goBackFromContent = useCallback(() => {
+  const goBackFromContent = () => {
     setGitSheetOpen(false);
     setToolsSheetOpen(false);
     setBotSheetOpen(false);
     setRailNavOpen(false);
     setActionsTarget(null);
-
-    if (isThreadSubPage) {
-      onLeaveCovers();
-
-      return;
-    }
-
-    if (anyCoverActive) onLeaveCovers();
-
-    if (returnToProject && viewedProject) {
-      setScreen('project');
-    } else {
-      setScreen('root');
-    }
-
-    setReturnToProject(false);
-  }, [
-    isThreadSubPage,
-    anyCoverActive,
-    onLeaveCovers,
-    returnToProject,
-    viewedProject,
-    setToolsSheetOpen,
-    setBotSheetOpen,
-  ]);
-
-  const handleOpenProject = useCallback(
-    (workspaceId: string) => {
-      setViewedProjectId(workspaceId);
-      navigateScreen('project');
-    },
-    [navigateScreen],
-  );
+    onBack();
+  };
 
   const handleOriginChange = useCallback((next: ThreadOrigin) => {
     setOrigin(next);
     setInboxFilter('all');
     setRecentLimit(RECENT_PAGE);
   }, []);
-
-  const handleNewProject = useCallback(() => {
-    onNewProject();
-    navigateScreen('content');
-  }, [onNewProject, navigateScreen]);
-
-  const handleOpenBot = useCallback(
-    (bot: Bot) => {
-      onOpenBot(bot);
-      setReturnToProject(false);
-      navigateScreen('content');
-    },
-    [onOpenBot, navigateScreen],
-  );
-
-  const handleBotSettings = useCallback(
-    (bot: Bot) => {
-      onBotSettings(bot);
-      setReturnToProject(false);
-      navigateScreen('content');
-    },
-    [onBotSettings, navigateScreen],
-  );
-
-  const handleNewBot = useCallback(() => {
-    onNewBot();
-    setReturnToProject(false);
-    navigateScreen('content');
-  }, [onNewBot, navigateScreen]);
-
-  const handleOpenMemory = useCallback(() => {
-    onOpenMemory();
-    setReturnToProject(false);
-    navigateScreen('content');
-  }, [onOpenMemory, navigateScreen]);
-
-  const handleOpenUsage = useCallback(() => {
-    onOpenUsage();
-    setReturnToProject(false);
-    navigateScreen('content');
-  }, [onOpenUsage, navigateScreen]);
-
-  const handleOpenSettings = useCallback(
-    (t?: SettingsTabId) => {
-      onOpenSettings(t);
-      setReturnToProject(false);
-      navigateScreen('content');
-    },
-    [onOpenSettings, navigateScreen],
-  );
 
   const isThreadView = !anyCoverActive && !openBotOf;
 
@@ -730,9 +460,9 @@ export function MobileShell({
       <div
         className={cn(
           'flex h-full min-h-0 flex-1 flex-col bg-surface',
-          screen !== 'root' && 'hidden',
+          screen.kind !== 'list' && 'hidden',
         )}
-        aria-hidden={screen !== 'root' || undefined}
+        aria-hidden={screen.kind !== 'list' || undefined}
       >
         <header className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline-soft bg-surface/95 px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 backdrop-blur-md">
           <div className="flex min-w-0 items-center gap-2">
@@ -765,7 +495,7 @@ export function MobileShell({
             {tab === 'inbox' && (
               <button
                 type="button"
-                onClick={() => startNewThread(false)}
+                onClick={() => startNewThread()}
                 aria-label="New thread"
                 className="flex size-9 items-center justify-center rounded-full bg-ink text-surface transition-opacity active:opacity-80"
               >
@@ -775,7 +505,7 @@ export function MobileShell({
             {tab === 'workspaces' && (
               <button
                 type="button"
-                onClick={handleNewProject}
+                onClick={onNewProject}
                 aria-label="New workspace"
                 className="flex size-9 items-center justify-center rounded-full bg-ink text-surface transition-opacity active:opacity-80"
               >
@@ -785,7 +515,7 @@ export function MobileShell({
             {tab === 'bots' && (
               <button
                 type="button"
-                onClick={handleNewBot}
+                onClick={onNewBot}
                 aria-label="New bot"
                 className="flex size-9 items-center justify-center rounded-full bg-ink text-surface transition-opacity active:opacity-80"
               >
@@ -817,12 +547,12 @@ export function MobileShell({
               recentLimit={recentLimit}
               onShowMore={() => setRecentLimit(n => n + RECENT_PAGE)}
               onShowFewer={() => setRecentLimit(RECENT_PAGE)}
-              onOpenThread={id => openThreadItem(id, false)}
+              onOpenThread={openThreadItem}
               onThreadActions={t =>
                 setActionsTarget({thread: t, fromThreadView: false})
               }
-              onNewProject={handleNewProject}
-              onNewThread={() => startNewThread(false)}
+              onNewProject={onNewProject}
+              onNewThread={() => startNewThread()}
             />
           )}
 
@@ -835,11 +565,9 @@ export function MobileShell({
               localThreads={localThreads}
               origin={origin}
               onOriginChange={handleOriginChange}
-              onOpenProject={handleOpenProject}
-              onNewThreadInProject={workspaceId =>
-                startNewThread(false, workspaceId)
-              }
-              onNewProject={handleNewProject}
+              onOpenProject={id => onScreen({kind: 'workspace', id})}
+              onNewThreadInProject={startNewThread}
+              onNewProject={onNewProject}
             />
           )}
 
@@ -850,9 +578,9 @@ export function MobileShell({
               error={botsError}
               onRetry={onRetryBots}
               botThreadById={botThreadById}
-              onOpenBot={handleOpenBot}
-              onBotSettings={handleBotSettings}
-              onNewBot={handleNewBot}
+              onOpenBot={onOpenBot}
+              onBotSettings={onBotSettings}
+              onNewBot={onNewBot}
             />
           )}
 
@@ -862,14 +590,10 @@ export function MobileShell({
               memoryPendingCount={memoryPendingCount}
               usageTotalLabel={usageTotalLabel}
               onOpenPalette={onOpenPalette}
-              onOpenMemory={handleOpenMemory}
-              onOpenScratchpad={() => {
-                onOpenScratchpad();
-                setReturnToProject(false);
-                navigateScreen('content');
-              }}
-              onOpenUsage={handleOpenUsage}
-              onOpenSettings={handleOpenSettings}
+              onOpenMemory={onOpenMemory}
+              onOpenScratchpad={onOpenScratchpad}
+              onOpenUsage={onOpenUsage}
+              onOpenSettings={onOpenSettings}
             />
           )}
         </div>
@@ -885,7 +609,7 @@ export function MobileShell({
             label="Inbox"
             active={tab === 'inbox'}
             dot={inboxNeed?.dot ?? null}
-            onClick={() => setTab('inbox')}
+            onClick={() => showTab('inbox')}
           />
           <BottomTabButton
             icon={
@@ -896,7 +620,7 @@ export function MobileShell({
             }
             label="Workspaces"
             active={tab === 'workspaces'}
-            onClick={() => setTab('workspaces')}
+            onClick={() => showTab('workspaces')}
           />
           <BottomTabButton
             icon={
@@ -905,7 +629,7 @@ export function MobileShell({
             label="Bots"
             active={tab === 'bots'}
             dot={botsNeed?.dot ?? null}
-            onClick={() => setTab('bots')}
+            onClick={() => showTab('bots')}
           />
           <BottomTabButton
             icon={
@@ -917,7 +641,7 @@ export function MobileShell({
             label="More"
             active={tab === 'more'}
             badge={memoryPendingCount}
-            onClick={() => setTab('more')}
+            onClick={() => showTab('more')}
           />
         </nav>
       </div>
@@ -925,7 +649,7 @@ export function MobileShell({
       {/* ================================================================ */}
       {/* PROJECT DETAIL SCREEN                                            */}
       {/* ================================================================ */}
-      {screen === 'project' && viewedProject && (
+      {viewedProject && (
         <MobileProjectDetailView
           project={viewedProject}
           threads={threadsByProject.get(viewedProject.id) ?? []}
@@ -933,14 +657,10 @@ export function MobileShell({
           isCloudOnly={isCloudOnly}
           origin={origin}
           onOriginChange={handleOriginChange}
-          onBack={() => setScreen('root')}
-          onEditProject={() => {
-            onEditProject(viewedProject);
-            setReturnToProject(true);
-            navigateScreen('content');
-          }}
-          onNewThread={() => startNewThread(true, viewedProject.id)}
-          onOpenThread={id => openThreadItem(id, true)}
+          onBack={onBack}
+          onEditProject={() => onEditProject(viewedProject)}
+          onNewThread={() => startNewThread(viewedProject.id)}
+          onOpenThread={openThreadItem}
           onThreadActions={t =>
             setActionsTarget({thread: t, fromThreadView: false})
           }
@@ -950,7 +670,7 @@ export function MobileShell({
       {/* ================================================================ */}
       {/* CONTENT SCREEN (Thread, Bot, Settings, Memory, Usage, Review)    */}
       {/* ================================================================ */}
-      {screen === 'content' && (
+      {screen.kind === 'content' && (
         <div className="flex h-full min-h-0 flex-1 flex-col bg-surface">
           <header className="flex shrink-0 items-center gap-1 border-b border-hairline-soft bg-surface/95 px-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 backdrop-blur-md">
             <button

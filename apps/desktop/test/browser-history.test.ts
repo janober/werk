@@ -7,10 +7,10 @@ mock.module('@/lib/host', {exports: {host: {platform: 'web'}}});
 const historyModule = '../src/renderer/src/app/browser-history.ts';
 
 interface History {
+  address: () => string;
   step: () => number | undefined;
-  write: (step: number, path: string) => void;
-  rename: (path: string) => void;
-  go: (step: number) => Promise<void>;
+  write: (step: number, address: string) => void;
+  go: (step: number) => void;
   onMove: (listener: (step: number | undefined) => void) => () => void;
 }
 
@@ -30,7 +30,12 @@ function tab(path = '/') {
   const win = {
     location: {
       get pathname() {
-        return entries[at]!.path;
+        return entries[at]!.path.split('?')[0];
+      },
+      get search() {
+        const [, search] = entries[at]!.path.split('?');
+
+        return search ? `?${search}` : '';
       },
     },
     history: {
@@ -62,38 +67,43 @@ function tab(path = '/') {
   return {win, paths: () => entries.map(e => e.path), at: () => at};
 }
 
-const settled = () => new Promise(resolve => setTimeout(resolve, 5));
+/** Long enough for the moves asked for to be made, and any that follow from them. */
+async function settled() {
+  for (let i = 0; i < 5; i++)
+    await new Promise(resolve => setImmediate(resolve));
+}
+
+/** A history with a step for each address, on the last of them, and the moves it was told of. */
+function visited(...addresses: string[]) {
+  const browser = tab();
+  const history = createBrowserHistory(browser.win);
+  for (const [step, address] of addresses.entries())
+    history.write(step, address);
+  const heard: (number | undefined)[] = [];
+  const stop = history.onMove(step => heard.push(step));
+
+  return {...browser, history, heard, stop};
+}
 
 test('a later step adds an entry, and the same one has its address corrected', () => {
-  const {win, paths} = tab();
-  const history = createBrowserHistory(win);
-  history.write(0, '/thread/a');
-  history.write(1, '/thread/b');
+  const {history, paths} = visited('/thread/a', '/thread/b');
   history.write(1, '/thread/b/changes');
   assert.deepEqual(paths(), ['/thread/a', '/thread/b/changes']);
   assert.equal(history.step(), 1);
 });
 
-test('a new step after going back drops the ones that were ahead', async () => {
-  const {win, paths} = tab();
-  const history = createBrowserHistory(win);
-  for (const [step, path] of ['/a', '/b', '/c'].entries())
-    history.write(step, path);
-  await history.go(0);
-  history.write(1, '/d');
-  assert.deepEqual(paths(), ['/a', '/d']);
+test('what follows the path is part of the address', () => {
+  const {history, paths} = visited('/bots', '/bots?show=waiting');
+  assert.equal(history.address(), '/bots?show=waiting');
+  history.write(1, '/bots?show=routines');
+  assert.deepEqual(paths(), ['/bots', '/bots?show=routines']);
 });
 
 test('the user’s moves are heard, and the ones asked for are not', async () => {
-  const {win} = tab();
-  const history = createBrowserHistory(win);
-  for (const [step, path] of ['/a', '/b', '/c'].entries())
-    history.write(step, path);
-  const heard: (number | undefined)[] = [];
-  const stop = history.onMove(step => heard.push(step));
-
-  await history.go(1);
-  assert.deepEqual(heard, []);
+  const {win, history, heard, stop} = visited('/a', '/b', '/c');
+  history.go(1);
+  await settled();
+  assert.deepEqual([history.step(), heard], [1, []]);
 
   win.history.back();
   await settled();
@@ -105,26 +115,56 @@ test('the user’s moves are heard, and the ones asked for are not', async () =>
   assert.deepEqual(heard, [0]);
 });
 
-test('a move the browser drops does not swallow the user’s next one', async () => {
+test('a move to an entry without a number is heard', async () => {
   const {win} = tab();
+  win.history.pushState(null, '', '/thread/b');
   const history = createBrowserHistory(win);
-  for (const [step, path] of ['/a', '/b'].entries()) history.write(step, path);
+  history.write(5, '/thread/b');
   const heard: (number | undefined)[] = [];
   history.onMove(step => heard.push(step));
-
-  void history.go(9);
+  win.history.back();
   await settled();
+  assert.deepEqual(heard, [undefined]);
+});
+
+test('what is written during a move lands on the entry it leads to', async () => {
+  const {history, paths} = visited('/a', '/b', '/c');
+  history.go(0);
+  history.write(0, '/a/changes');
+  assert.deepEqual(paths(), ['/a', '/b', '/c']);
+  await settled();
+  assert.deepEqual(paths(), ['/a/changes', '/b', '/c']);
+});
+
+test('a new step after going back drops the ones that were ahead', async () => {
+  const {history, paths} = visited('/a', '/b', '/c');
+  history.go(0);
+  history.write(1, '/d');
+  await settled();
+  assert.deepEqual(paths(), ['/a', '/d']);
+});
+
+test('a move asked for during another is made after it', async () => {
+  const {history, heard} = visited('/a', '/b', '/c');
+  history.go(1);
+  history.go(0);
+  await settled();
+  assert.deepEqual([history.step(), heard], [0, []]);
+});
+
+test('a move the browser drops is given up, and does not swallow the user’s next one', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {win, history, heard, paths} = visited('/a', '/b');
+  history.go(9);
+  history.write(1, '/b/changes');
+  await settled();
+  assert.deepEqual(paths(), ['/a', '/b']);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(paths(), ['/a', '/b/changes']);
+
   win.history.back();
   await settled();
   assert.deepEqual(heard, [0]);
-});
-
-test('renaming keeps what another layout stored in the entry', () => {
-  const {win, paths} = tab();
-  win.history.pushState({loopMobileScreen: 'content'}, '', '/');
-  createBrowserHistory(win).rename('/thread/a');
-  assert.deepEqual(paths(), ['/', '/thread/a']);
-  assert.deepEqual(win.history.state, {loopMobileScreen: 'content'});
 });
 
 test('a browser that refuses a change is left as it was', () => {

@@ -64,6 +64,7 @@ import {
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {showNotice} from '@/lib/notify';
+import {projectPage, usePageShow} from '@/lib/page-show';
 import {cn} from '@/lib/utils';
 
 import {CatchUp} from './catch-up';
@@ -77,8 +78,9 @@ import {
   assignWorktree,
   defaultGroup,
   openGroupPage,
+  PROJECT_SECTIONS,
+  type ProjectSection,
   selectGroup,
-  useGroupPage,
   useWorkspaceGroup,
 } from './state';
 import {ProjectTickets} from './tickets';
@@ -219,16 +221,16 @@ function Details({
     notesDraft?.base === group.notes ? notesDraft.value : group.notes;
 
   const [notesSaved, setNotesSaved] = useState(false);
-  const groupPage = useGroupPage(project.id);
-  const [allFor, setAllFor] = useState<{
-    seq: number | undefined;
-    groupId: string;
-  } | null>(null);
+  const start: ProjectSection =
+    group.id === 'default' ? 'resources' : 'overview';
 
-  const all =
-    allFor !== null &&
-    allFor.seq === groupPage?.seq &&
-    allFor.groupId === group.id;
+  const [section, setSection] = usePageShow<ProjectSection>(
+    projectPage(project.id, group.id),
+    PROJECT_SECTIONS,
+    start,
+  );
+
+  const all = section === 'all';
 
   const ownThreads = sidebarThreads(workspace.threads, project.id);
   const {visibleWorktrees: trees, visibleThreads: threads} = groupPlaces(
@@ -241,7 +243,6 @@ function Details({
   const groups = (project.groups ?? []).filter(g => g.id !== 'default');
 
   function go(id: string) {
-    setAllFor(null);
     selectGroup(project.id, id);
     close();
   }
@@ -308,24 +309,18 @@ function Details({
   const git = plain === false;
   // "No project" has no memory of its own, and a workspace with memory off keeps none.
   const hasMemory = group.id !== 'default' && !project.memoryOff;
-  // The section shown; what opened the page may ask for one, e.g. a thread's line about what it remembered.
-  const [tab, setTab] = useState(
-    groupPage?.tab ?? (group.id === 'default' ? 'Resources' : 'Overview'),
-  );
+  const sections: readonly (readonly [ProjectSection, string])[] = [
+    ['overview', 'Overview'],
+    ['tasks', 'Tasks'],
+    ...(git ? [['worktrees', 'Worktrees'] as const] : []),
+    ['threads', 'Threads'],
+    ...(hasMemory ? [['memory', 'Memory'] as const] : []),
+    ['resources', 'Resources'],
+  ];
 
-  const [tabSeq, setTabSeq] = useState(groupPage?.seq);
-
-  if (groupPage?.seq !== tabSeq) {
-    setTabSeq(groupPage?.seq);
-    if (groupPage?.tab) setTab(groupPage.tab);
-  }
-
-  const activeTab =
-    (tab === 'Memory' && !hasMemory) || (tab === 'Worktrees' && !git)
-      ? group.id === 'default'
-        ? 'Resources'
-        : 'Overview'
-      : tab;
+  const activeSection = sections.some(([id]) => id === section)
+    ? section
+    : start;
 
   async function startWork(task: LinearIssue | TodoItem) {
     const direct = await read();
@@ -356,16 +351,12 @@ function Details({
     <Page wide className="type-body text-ink">
       <div className="mb-5 flex items-center justify-between gap-2">
         {all ? (
-          <Button size="sm" variant="ghost" onClick={() => setAllFor(null)}>
+          <Button size="sm" variant="ghost" onClick={() => setSection(start)}>
             <ArrowLeft />
             Back to {group.id === 'default' ? defaultGroup.name : group.name}
           </Button>
         ) : (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => setAllFor({seq: groupPage?.seq, groupId: group.id})}
-          >
+          <Button size="sm" variant="ghost" onClick={() => setSection('all')}>
             <Folder />
             All projects
           </Button>
@@ -374,7 +365,7 @@ function Details({
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => openGroupPage(project.id, true)}
+            onClick={() => openGroupPage(project.id, {create: true})}
           >
             <Plus />
             New project
@@ -464,8 +455,8 @@ function Details({
             )}
           </PageHeader>
           <Tabs
-            value={activeTab}
-            onValueChange={value => setTab(String(value))}
+            value={activeSection}
+            onValueChange={value => setSection(value as ProjectSection)}
             className="gap-6"
           >
             <TabsList
@@ -473,20 +464,13 @@ function Details({
               className="h-auto max-w-full overflow-x-auto pb-1.5"
               aria-label="Project sections"
             >
-              {[
-                'Overview',
-                'Tasks',
-                ...(git ? ['Worktrees'] : []),
-                'Threads',
-                ...(hasMemory ? ['Memory'] : []),
-                'Resources',
-              ].map(tab => (
-                <TabsTrigger value={tab} key={tab}>
-                  {tab}
+              {sections.map(([id, label]) => (
+                <TabsTrigger value={id} key={id}>
+                  {label}
                 </TabsTrigger>
               ))}
             </TabsList>
-            <TabsContent value="Overview" keepMounted className="space-y-5">
+            <TabsContent value="overview" keepMounted className="space-y-5">
               <CatchUp
                 workspaceId={project.id}
                 group={group}
@@ -510,13 +494,13 @@ function Details({
               />
               {tasks(true)}
             </TabsContent>
-            <TabsContent value="Tasks">{tasks(false)}</TabsContent>
-            {git && <TabsContent value="Worktrees">{worktrees}</TabsContent>}
-            <TabsContent value="Threads">
+            <TabsContent value="tasks">{tasks(false)}</TabsContent>
+            {git && <TabsContent value="worktrees">{worktrees}</TabsContent>}
+            <TabsContent value="threads">
               <ThreadRows threads={threads} />
             </TabsContent>
             {hasMemory && (
-              <TabsContent value="Memory" className="flex flex-col gap-4">
+              <TabsContent value="memory" className="flex flex-col gap-4">
                 <ProjectMemory
                   project={project}
                   group={group}
@@ -526,7 +510,7 @@ function Details({
                 />
               </TabsContent>
             )}
-            <TabsContent value="Resources" className="space-y-3">
+            <TabsContent value="resources" className="space-y-3">
               <label htmlFor="group-notes">Project notes</label>
               <Textarea
                 id="group-notes"

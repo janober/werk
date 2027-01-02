@@ -36,10 +36,12 @@ import {importedSourceLabel} from '@/features/thread-bundle/compare';
 import {ProjectGlyph} from '@/features/workspaces/project-icon';
 import {archiveThreads} from '@/lib/archive';
 import {host} from '@/lib/host';
+import {THREADS_PAGE, usePageShow, workspacePage} from '@/lib/page-show';
 import {relativeTime} from '@/lib/relative-time';
 import {cn} from '@/lib/utils';
 
-type Filter = 'active' | 'archived' | 'all';
+const FILTERS = ['active', 'archived', 'all'] as const;
+type Filter = (typeof FILTERS)[number];
 
 const THREADS_PAGE_SIZE = 25;
 
@@ -289,7 +291,12 @@ export function OverviewPage({
   /** A thread was deleted from the page. */
   onThreadDeleted?: (threadId: string) => void;
 }) {
-  const [filter, setFilter] = useState<Filter>('active');
+  const [filter, setFilter] = usePageShow(
+    project ? workspacePage(project.id) : THREADS_PAGE,
+    FILTERS,
+    'active',
+  );
+
   const [query, setQuery] = useState('');
   const topRef = useRef<HTMLDivElement>(null);
 

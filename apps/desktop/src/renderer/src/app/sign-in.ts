@@ -33,7 +33,7 @@ export async function startSignIn(base: string): Promise<void> {
   sessionStorage.setItem(VERIFIER_KEY, verifier);
   location.assign(
     `${base}/auth/start?${new URLSearchParams({
-      redirect: location.pathname,
+      redirect: location.pathname + location.search,
       challenge,
       device: deviceName(),
     })}`,

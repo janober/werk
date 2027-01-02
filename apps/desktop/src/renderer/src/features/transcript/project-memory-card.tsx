@@ -89,7 +89,7 @@ export function ProjectMemorySaved({
         className="cursor-pointer transition-[color] duration-(--duration-fast) hover:text-ink"
         onClick={() => {
           selectGroup(scope.workspaceId, scope.groupId);
-          openGroupPage(scope.workspaceId, false, 'Memory');
+          openGroupPage(scope.workspaceId, {section: 'memory'});
         }}
       >
         Remembered {count} {count === 1 ? 'thing' : 'things'} in{' '}

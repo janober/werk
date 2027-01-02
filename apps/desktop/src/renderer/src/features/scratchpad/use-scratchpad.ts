@@ -30,6 +30,7 @@ const ledgers: ScratchpadPad[] = Object.entries(WELL_KNOWN_PADS).map(
   }),
 );
 
+const NO_PADS: ScratchpadPad[] = [];
 const initial = {padId: 'status-ledger', search: '', prefix: ''};
 
 export type ScratchpadState = ReturnType<typeof useScratchpad>;
@@ -58,7 +59,8 @@ export function useScratchpad(active: boolean) {
   const deferredTargetRef = useRef<ScratchpadLinkTarget | null>(null);
   const nonceRef = useRef(0);
   const [newPadOpen, setNewPadOpen] = useState(false);
-  const [pads, setPads] = useState<ScratchpadPad[]>([]);
+  const [loadedPads, setPads] = useState<ScratchpadPad[]>();
+  const pads = loadedPads ?? NO_PADS;
   const [revision, refresh] = useReducer((n: number) => n + 1, 0);
   const [result, setResult] = useState<{
     query: typeof initial;
@@ -261,13 +263,19 @@ export function useScratchpad(active: boolean) {
     }
 
     const pad = await host.upsertScratchpadPad(input);
-    setPads(prev => [...prev.filter(p => p.id !== pad.id), pad]);
+    setPads((prev = []) => [...prev.filter(p => p.id !== pad.id), pad]);
     setQuery(prev => (prev === query ? {...initial, padId: pad.id} : prev));
   }
 
+  const customPads = pads.filter(p => !Object.hasOwn(WELL_KNOWN_PADS, p.id));
+
   return {
     wellKnownPads,
-    customPads: pads.filter(p => !Object.hasOwn(WELL_KNOWN_PADS, p.id)),
+    customPads,
+    /** Every pad there is, or undefined until they've loaded. */
+    allPads: loadedPads && [...wellKnownPads, ...customPads],
+    /** The pad asked for, which `selectedPad` stands in for until the pads have loaded. */
+    padId: query.padId,
     selectedPad,
     selectedPadExists: byId.has(query.padId),
     entries: current?.entries ?? [],

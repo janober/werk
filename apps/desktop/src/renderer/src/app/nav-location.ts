@@ -1,29 +1,50 @@
-import {coverOf, frontCover, type View} from './use-view';
+import type {MobileScreen} from '@/features/mobile/mobile-types';
+import {
+  BOTS_PAGE,
+  projectPage,
+  THREADS_PAGE,
+  USAGE_PAGE,
+  workspacePage,
+} from '@/lib/page-show';
+
+import {frontCover, type View} from './use-view';
 
 /** What's open under any page: at most one of these, and none before there's a workspace. */
 export interface NavPlace {
   thread: string | null;
-  /** The project whose Overview is open, with no thread. */
+  /** The workspace whose Overview is open, with no thread. */
   overview: string | null;
-  /** The project whose Board is open, with no thread. */
+  /** The workspace whose Board is open, with no thread. */
   board: string | null;
-  /** The project whose new thread's page is open, before its first message makes it a thread. */
+  /** The workspace whose new thread's page is open, before its first message makes it a thread. */
   draft: string | null;
 }
 
 /**
- * Where the user is in the app, as one snapshot: the thread, the tab in front of it, and whichever page covers it
- * (settings and its tab, memory and its view, usage, a project page, code review, context). Back and forward step
- * between these like a browser, so every way of moving around the app is undoable the same way.
+ * Where the user is in the app, as one snapshot: what's open, the page covering it and what that page is on. Back and
+ * Forward step between these, and each has an address (see `routes.ts`).
+ *
+ * To give a page something more to come back to, add it here, to the app's `here` and `restore`, and to its route.
  */
 export interface NavLocation extends NavPlace {
-  /** Details within Overview; null for the workspace overview itself. */
+  /** The project open within Overview; null for the workspace's own Overview. */
   groupId: string | null;
   view: View;
+  /** The phone layout's screen; always `content` in the wide one, which shows its lists beside it. */
+  screen: MobileScreen;
   settingsTab: string;
+  /** The provider's page open under Models, by credential id. */
   settingsProvider: string | null;
+  /** The mod whose details are open under Mods. */
+  mod: string | null;
   memoryView: string;
   todosView: string;
+  /** The task whose details are open on Tasks. */
+  task: string | null;
+  /** The pad open on Scratchpad. */
+  pad: string;
+  /** The filter or section the page in front is on (see `page-show.ts`); null for the one it starts on. */
+  show: string | null;
 }
 
 export const sameNavPlace = (a: NavPlace, b: NavPlace): boolean =>
@@ -33,62 +54,37 @@ export const sameNavPlace = (a: NavPlace, b: NavPlace): boolean =>
   a.draft === b.draft;
 
 /**
- * Only the parts that are on screen count, so changing a hidden setting (e.g. the remembered settings tab while in a
- * thread) adds no entry. The Bots pages hide the thread entirely, so it isn't part of where they are:
- * opening one of their runs and going back lands on the page whatever thread was under it.
+ * Whether what's on screen hides the open thread entirely (a Bots page, the Overview of every thread, a phone's list),
+ * rather than being about it or a page over it. These come back over whatever is open.
  */
-export function visible(l: NavLocation): string {
-  const front = frontCover(l.view);
-  if (front?.kind === 'hub') return JSON.stringify({hub: front.hub});
-  // The Overview of every thread hides the thread the same way.
-  if (front?.kind === 'rail' && front.page === 'threads')
-    return JSON.stringify({threads: true});
-
-  const where = {
-    thread: l.thread,
-    overview: l.overview,
-    groupId: l.groupId,
-    board: l.board,
-    draft: l.draft,
-  };
-
-  if (front?.kind === 'usage') return JSON.stringify({...where, usage: true});
-
-  // A project page stays where it is while settings is open over it.
-  const editor = coverOf(l.view, 'workspace')?.editor;
-
-  const page = editor
-    ? {editor}
-    : front?.kind === 'rail'
-      ? front.page === 'todos'
-        ? {todos: l.todosView}
-        : front.page === 'memory'
-          ? {memory: l.memoryView}
-          : front.page === 'scratchpad'
-            ? {scratchpad: true}
-            : front.page === 'bots'
-              ? {bots: true}
-              : {settings: l.settingsTab, provider: l.settingsProvider}
-      : front?.kind === 'mod'
-        ? {mod: `${front.modId}:${front.pageId}`}
-        : {
-            tab: l.view.tab,
-            changes: l.view.page.kind === 'changes',
-            context: l.view.page.kind === 'context',
-          };
-
-  return JSON.stringify({...where, ...page});
-}
-
-/**
- * Whether a page that hides the thread entirely (a Bots page, the Overview of every thread) is what's on screen,
- * rather than a page over it. These come back over whatever thread is open.
- */
-export function isHubPage(l: NavLocation): boolean {
+export function hidesPlace(l: NavLocation): boolean {
   const front = frontCover(l.view);
 
   return (
+    l.screen.kind !== 'content' ||
     front?.kind === 'hub' ||
     (front?.kind === 'rail' && front.page === 'threads')
   );
+}
+
+/** Whether a new thread's page is on screen, with nothing over it. */
+export const isNewThread = ({draft, screen, view}: NavLocation): boolean =>
+  draft !== null &&
+  screen.kind === 'content' &&
+  view.covers.length === 0 &&
+  view.tab === null;
+
+/** The name of the page in front for its filter or section, or null for a page that has none. */
+export function showKeyOf({
+  view,
+  overview,
+  groupId,
+}: Pick<NavLocation, 'view' | 'overview' | 'groupId'>): string | null {
+  const front = frontCover(view);
+  if (front?.kind === 'usage') return USAGE_PAGE;
+  if (front?.kind === 'rail' && front.page === 'bots') return BOTS_PAGE;
+  if (front?.kind === 'rail' && front.page === 'threads') return THREADS_PAGE;
+  if (front || !overview) return null;
+
+  return groupId ? projectPage(overview, groupId) : workspacePage(overview);
 }

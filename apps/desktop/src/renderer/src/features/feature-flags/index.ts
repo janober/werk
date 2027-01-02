@@ -1,4 +1,5 @@
 export {
+  receiveFeatureFlags,
   FEATURE_FLAGS,
   type FeatureFlagId,
   useFeatureFlag,

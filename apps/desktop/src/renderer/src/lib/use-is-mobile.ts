@@ -3,7 +3,8 @@ import {useEffect, useState} from 'react';
 /** Anything narrower than a tablet (<768px) uses the dedicated mobile shell. */
 const MOBILE_QUERY = '(max-width: 767px)';
 
-const matchesMobile = () =>
+/** Whether the phone layout is used now, for code outside components. */
+export const matchesMobile = (): boolean =>
   typeof window !== 'undefined' &&
   typeof window.matchMedia === 'function' &&
   window.matchMedia(MOBILE_QUERY).matches;

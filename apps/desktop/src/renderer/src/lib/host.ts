@@ -203,14 +203,16 @@ export const host: PortableApi = new Proxy({} as PortableApi, {
 
     // Starting a thread on the draft already open pushes no new session, so tell the app to leave its pages itself.
     return (...args: unknown[]) => {
-      window.dispatchEvent(new Event(NEW_THREAD_EVENT));
+      window.dispatchEvent(
+        new CustomEvent<string>(NEW_THREAD_EVENT, {detail: args[0] as string}),
+      );
 
       return Reflect.apply(value, raw, args);
     };
   },
 });
 
-/** Fired on every `host.newThread` call, before it reaches the host. */
+/** Fired on every `host.newThread` call, before it reaches the host; `detail` is the workspace's id. */
 export const NEW_THREAD_EVENT = 'n8n-werk:new-thread';
 
 /** Fired on every `host.openThread` call, before it reaches the host; `detail` is the thread's id. */

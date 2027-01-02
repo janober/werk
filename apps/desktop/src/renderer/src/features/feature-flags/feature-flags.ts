@@ -26,6 +26,11 @@ function apply(next: FeatureFlags | undefined) {
   listeners.forEach(l => l());
 }
 
+/** Takes the flags from settings fetched elsewhere, so they're known as soon as those are. */
+export const receiveFeatureFlags = (settings: {
+  featureFlags?: FeatureFlags;
+}): void => apply(settings.featureFlags);
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
 

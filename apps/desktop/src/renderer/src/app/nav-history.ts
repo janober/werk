@@ -1,12 +1,9 @@
 /** As many as Chrome and Firefox keep for a tab: a step they dropped can't be gone back to on the web. */
 const LIMIT = 50;
 
-/** The part of a location these steps read. */
+/** The part of a location these steps read: the tab the view has in front, or null for the conversation. */
 interface Place {
-  /** The tab the view has in front, or null for the conversation. */
   view: {tab: string | null};
-  /** Set on a new thread's page, before its first message makes it a thread. */
-  draft?: string | null;
 }
 
 export interface Steps<L> {
@@ -19,16 +16,22 @@ export interface Steps<L> {
 /** What each pane of the thread area has in front (null for the conversation). */
 export type InView = readonly (string | null)[];
 
+/** What the steps need to know of a location. */
+interface Reading<L> {
+  /** Names what's on screen: two locations with the same name are one step. */
+  visible: (l: L) => string;
+  /** Whether a location that's left is worth coming back to. One that isn't gives its entry to the next. */
+  keeps: (l: L) => boolean;
+}
+
 const onTab = <L extends Place>(l: L, tab: string | null): L => ({
   ...l,
   view: {...l.view, tab},
 });
 
 /**
- * The history once the location on screen (as `visible` names it) has changed: it's added after the entry the user
- * was on, and what was ahead of that goes. A new thread's page that's left gives up its entry: it became the thread, or
- * there was nothing on it to come back to. Two moves between panes differ, told by what the panes had in front before
- * (`was`) and have now:
+ * The history once the location on screen has changed: it's added after the entry the user was on, and what was ahead
+ * of that goes. Two moves between panes differ, told by what the panes had in front before (`was`) and have now:
  * - A tab that was already in view, in front of another pane, with every pane still showing what it did, only took
  *   the focus. Nothing on screen moved, so no entry is added: the one the user is on is kept as the location is
  *   now, and Back leaves for the place before.
@@ -39,7 +42,7 @@ const onTab = <L extends Place>(l: L, tab: string | null): L => ({
 export function arrive<L extends Place>(
   steps: Steps<L>,
   location: L,
-  visible: (l: L) => string,
+  {visible, keeps}: Reading<L>,
   was: InView,
   now: InView,
 ): Steps<L> {
@@ -56,11 +59,9 @@ export function arrive<L extends Place>(
     if (covered.length === 1) left = onTab(left, covered[0]!);
   }
 
-  if (left?.draft && left.draft !== location.draft) left = undefined;
-
   const next = [
     ...stack.slice(0, Math.max(index, 0)),
-    ...(left ? [left] : []),
+    ...(left && keeps(left) ? [left] : []),
     location,
   ];
 

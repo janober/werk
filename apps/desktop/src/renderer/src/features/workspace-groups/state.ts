@@ -6,6 +6,7 @@ import type {
 import {useEffect, useSyncExternalStore} from 'react';
 
 import {host, OPEN_OVERVIEW_EVENT, OPEN_BOARD_EVENT} from '@/lib/host';
+import {projectPage, setPageShow} from '@/lib/page-show';
 import {viewState} from '@/lib/view-state';
 
 export const defaultGroup: WorkspaceGroup = {
@@ -72,14 +73,19 @@ export function useWorkspaceGroup(project?: Workspace): WorkspaceGroup {
 }
 
 // Project details are a subpage of the workspace overview, not a second checkout or a thread.
-let pageSeq = 0;
-let page: {
-  workspaceId: string;
-  create: boolean;
-  seq: number;
-  /** The section to show first, when what opened the page asked for one. */
-  tab?: string;
-} | null = null;
+let page: {workspaceId: string; create: boolean} | null = null;
+
+/** A project's sections, and `all`: the list of every project in the workspace. */
+export const PROJECT_SECTIONS = [
+  'overview',
+  'tasks',
+  'worktrees',
+  'threads',
+  'memory',
+  'resources',
+  'all',
+] as const;
+export type ProjectSection = (typeof PROJECT_SECTIONS)[number];
 
 export function useGroupPage(workspaceId?: string): typeof page {
   return useSyncExternalStore(subscribe, () =>
@@ -87,13 +93,15 @@ export function useGroupPage(workspaceId?: string): typeof page {
   );
 }
 
+/** Opens the selected project's page, on the section it starts on or the one asked for. */
 export function openGroupPage(
   workspaceId: string,
-  create = false,
-  tab?: string,
+  {create = false, section}: {create?: boolean; section?: ProjectSection} = {},
 ): void {
+  const groupId = choices()[workspaceId] ?? 'default';
+  setPageShow(projectPage(workspaceId, groupId), section ?? null);
   void host.openOverview(workspaceId);
-  page = {workspaceId, create, seq: ++pageSeq, ...(tab && {tab})};
+  page = {workspaceId, create};
   notify();
 }
 
@@ -103,7 +111,7 @@ export function restoreGroupPage(
   groupId: string | null,
 ): void {
   if (groupId) selectGroup(workspaceId, groupId);
-  page = groupId ? {workspaceId, create: false, seq: ++pageSeq} : null;
+  page = groupId ? {workspaceId, create: false} : null;
   notify();
 }
 

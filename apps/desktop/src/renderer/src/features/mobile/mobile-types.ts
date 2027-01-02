@@ -5,7 +5,15 @@ import type {ThreadSummary} from '@n8n-werk/protocol/host-api/types';
 import type {PanelTab} from '../../app/panel-state';
 
 export type MobileTab = 'inbox' | 'workspaces' | 'bots' | 'more';
-export type MobileScreen = 'root' | 'project' | 'content';
+/** What the phone layout shows: one of its lists, a workspace's threads, or what the wide layout has as its page. */
+export type MobileScreen =
+  | {kind: 'list'; tab: MobileTab}
+  | {kind: 'workspace'; id: string}
+  | {kind: 'content'};
+
+export const INBOX: MobileScreen = {kind: 'list', tab: 'inbox'};
+export const CONTENT: MobileScreen = {kind: 'content'};
+
 export type InboxFilter = 'all' | 'waiting' | 'running' | 'failed' | 'unread';
 export type ThreadOrigin = 'cloud' | 'local';
 export type ThreadStateKey =
