@@ -11,9 +11,8 @@ import {createPortal} from 'react-dom';
 
 import {useReducedMotion} from '@/lib/accessibility';
 import {useLatest} from '@/lib/hooks';
+import {useOverlayBackStep} from '@/lib/use-back-steps';
 import {cn} from '@/lib/utils';
-
-import {useSheetBackStep} from './use-back-steps';
 
 const DISMISS_DISTANCE_PX = 88;
 const DISMISS_VELOCITY_PX_MS = 0.55;
@@ -44,7 +43,7 @@ export function MobileSheet({
 }): ReactNode {
   const titleId = useId();
   const close = useLatest(onClose);
-  useSheetBackStep(open, close);
+  useOverlayBackStep(open, onClose);
   const reduced = useReducedMotion();
   const [rendered, setRendered] = useState(open);
   const [visible, setVisible] = useState(false);

@@ -1,5 +1,4 @@
 import {PencilIcon, XIcon} from 'lucide-react';
-import {Gesture} from 'monaco-editor/esm/vs/base/browser/touch';
 import {
   type ReactNode,
   useEffect,
@@ -24,6 +23,7 @@ import {EDITOR_OPTIONS} from './editor-options';
 
 import './diff-viewer.css';
 import {languageFor, monaco} from './monaco';
+import {leaveTouchToPage} from './page-touch';
 import {lineLabel, type ReviewComment} from './review';
 import type {Draft, ReviewDraft} from './review-drafts';
 import type {ReviewApi} from './use-review';
@@ -167,9 +167,7 @@ export function DiffViewer(props: Props) {
     let folded = true;
     const hostEl = host.current!;
     hostEl.style.visibility = 'hidden';
-    // Monaco takes every touch to scroll itself, but here it's as tall as its content and the page scrolls. Left to
-    // the browser, a swipe scrolls the page and a tap acts as a click.
-    const touches = Gesture.ignoreTarget(hostEl);
+    const touches = leaveTouchToPage(hostEl);
 
     const reveal = () => {
       if (revealed || !folded || hostEl.clientWidth === 0) return;
@@ -548,15 +546,8 @@ export function DiffViewer(props: Props) {
         ]);
       };
 
-      const finishDrag = () => {
-        if (!drag) return;
-        let [start, end] = [
-          Math.min(drag.from, drag.to),
-          Math.max(drag.from, drag.to),
-        ];
-
-        drag = null;
-        dragRange.clear();
+      const startDraft = (from: number, to: number) => {
+        let [start, end] = [Math.min(from, to), Math.max(from, to)];
         const selection = targetEditor.getSelection();
 
         if (
@@ -586,10 +577,20 @@ export function DiffViewer(props: Props) {
         });
       };
 
+      const finishDrag = () => {
+        if (!drag) return;
+        const {from, to} = drag;
+        drag = null;
+        dragRange.clear();
+        startDraft(from, to);
+      };
+
       // A tap on a line shows its "+"; a tap beside the line, on the "+" or the number, comments on it. Monaco doesn't
       // report touches as presses on phones, so this listens to the click itself.
       const onTap = (e: MouseEvent) => {
         if (!touching || !latest.current.onStartDraft) return;
+        // The bar over hidden lines has just shown them: what's under the finger now isn't what was tapped.
+        if ((e.target as Element).closest('.diff-hidden-lines')) return;
         const target = targetEditor.getTargetAtClientPoint(
           e.clientX,
           e.clientY,
@@ -604,8 +605,7 @@ export function DiffViewer(props: Props) {
               monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS)
         ) {
           glyph.clear();
-          drag = {from: line, to: line};
-          finishDrag();
+          startDraft(line, line);
         } else {
           showPlus(target);
         }
@@ -1450,7 +1450,7 @@ function DraftCard({
         }}
       />
       <div className="flex items-center gap-1.5">
-        <span className="type-caption text-muted-soft">
+        <span className="type-caption text-muted-soft pointer-coarse:hidden">
           {shortcutHint('submit-field', '↵')} to {editing ? 'save' : 'add'} ·
           Esc to cancel
         </span>

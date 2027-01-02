@@ -51,6 +51,7 @@ import {
   OPEN_THREAD_EVENT,
 } from '@/lib/host';
 import type {Place} from '@/lib/places';
+import {useBackSteps} from '@/lib/use-back-steps';
 import {cn} from '@/lib/utils';
 
 import {MobileBotsView} from './mobile-bots';
@@ -74,7 +75,6 @@ import {
   threadStateKey,
 } from './mobile-types';
 import {MobileWorkspacesView} from './mobile-workspaces';
-import {useBackSteps} from './use-back-steps';
 
 export function MobileShell({
   workspace,
@@ -474,7 +474,7 @@ export function MobileShell({
     else showUnder();
   };
 
-  // What Back closes, from the bottom up. Sheets add themselves on top (see MobileSheet).
+  // What Back closes, from the bottom up. Sheets and dialogs add themselves on top.
   const layers: (() => void)[] = [];
 
   if (screen === 'project' || (screen === 'content' && returnsToProject))
@@ -825,7 +825,7 @@ export function MobileShell({
           <header className="flex shrink-0 items-center gap-1 border-b border-hairline-soft bg-surface/95 px-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 backdrop-blur-md">
             <button
               type="button"
-              onClick={isThreadSubPage ? () => onLeaveCovers() : leaveContent}
+              onClick={layers.at(-1)}
               aria-label="Back"
               className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted-ink transition-colors hover:bg-floor hover:text-ink active:bg-floor-hover"
             >

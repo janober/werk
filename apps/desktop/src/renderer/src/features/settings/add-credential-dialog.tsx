@@ -415,7 +415,9 @@ export function AddCredentialDialog({
         if (
           signingIn &&
           (eventDetails.reason === 'outside-press' ||
-            eventDetails.reason === 'escape-key')
+            eventDetails.reason === 'escape-key' ||
+            // The system's Back.
+            eventDetails.reason === 'imperative-action')
         ) {
           eventDetails.cancel();
 
