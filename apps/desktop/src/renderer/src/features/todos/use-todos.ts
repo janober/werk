@@ -1,12 +1,12 @@
-import type {
-  TodoCreateInput,
-  TodoItem,
-  TodoPostCommentResult,
+import {
+  type TodoCreateInput,
+  type TodoItem,
+  type TodoPostCommentResult,
   TodoSourceId,
-  TodoSourceStatus,
-  TodoSourceUpdateInput,
-  TodosSnapshot,
-  TodoUpdateInput,
+  type TodoSourceStatus,
+  type TodoSourceUpdateInput,
+  type TodosSnapshot,
+  type TodoUpdateInput,
 } from '@n8n-werk/protocol/host-api/todos';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 
@@ -15,10 +15,20 @@ import {host} from '@/lib/host';
 import {
   matchesDateView,
   taskNeedsAttention,
+  TODO_DATE_VIEWS,
   type TodoDateView,
 } from './date-filters';
 
 export type TodosView = TodoDateView | 'all' | `source:${TodoSourceId}`;
+
+const TODOS_VIEWS: readonly TodosView[] = [
+  ...TODO_DATE_VIEWS,
+  'all',
+  ...TodoSourceId.options.map(id => `source:${id}` as const),
+];
+
+export const isTodosView = (v: string): v is TodosView =>
+  TODOS_VIEWS.includes(v as TodosView);
 
 export interface TodosState {
   snapshot: TodosSnapshot | null;

@@ -102,9 +102,12 @@ const call = async (token: string, name: string, args: unknown[] = []) =>
 
 test('only loopback or same-site redirects', () => {
   assert.ok(allowedRedirect('/'));
+  assert.ok(allowedRedirect('/thread/3f2b8c1e-6a4d-4e0b-9c57-1d2e3f4a5b6c'));
   assert.ok(allowedRedirect('http://127.0.0.1:5555/done'));
   assert.ok(allowedRedirect('http://localhost:5555/done'));
   assert.ok(!allowedRedirect('//evil.example/'));
+  assert.ok(!allowedRedirect('/thread/../..//evil.example/'));
+  assert.ok(!allowedRedirect('/\\evil.example/'));
   assert.ok(!allowedRedirect('https://evil.example/'));
   assert.ok(!allowedRedirect('http://127.0.0.1.evil.example/'));
 });

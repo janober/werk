@@ -1,128 +1,157 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 
-import {host} from '@/lib/host';
+import {SETTINGS_TABS} from '@/features/settings';
+import {isTodosView} from '@/features/todos';
+import {useLatest, useStableCallback} from '@/lib/hooks';
+import {ipcErrorMessage} from '@/lib/ipc-error';
+import {showNotice} from '@/lib/notify';
 import {leaveBlocked} from '@/lib/unsaved-changes';
 
+import {locationAt, pathOf} from './address';
+import {browserHistory} from './browser-history';
 import {leavesProject} from './leaves-project';
-import {arrive, type InView, type Steps} from './nav-history';
-import {coverOf, frontCover, type View} from './use-view';
+import {arrive, arriveAt, type InView, stay, type Steps} from './nav-history';
+import {
+  isHubPage,
+  type NavLocation,
+  type NavPlace,
+  sameNavPlace,
+  visible,
+} from './nav-location';
+import {openPlace} from './open-place';
 
-/**
- * Where the user is in the app, as one snapshot: the thread, the tab in front of it, and whichever page covers it
- * (settings and its tab, memory and its view, usage, a project page, code review, context). Back and forward step
- * between these like a browser, so every way of moving around the app is undoable the same way.
- */
-export interface NavLocation {
-  thread: string | null;
-  /** The project whose Overview is open, with no thread. */
-  overview: string | null;
-  /** Details within Overview; null for the workspace overview itself. */
-  groupId: string | null;
-  /** The project whose Board is open, with no thread. */
-  board: string | null;
-  view: View;
-  settingsTab: string;
-  settingsProvider: string | null;
-  memoryView: string;
-  todosView?: string;
+export interface NavOptions {
+  location: NavLocation;
+  /** The host has switched threads and the new one is still on its way, so `location` is neither place yet. */
+  moving: boolean;
+  /** Whether an entry can still be gone back to: not a deleted thread, or a closed tab. */
+  exists: (l: NavLocation) => boolean;
+  /** Shows the pages and the tab of a location whose place is open. */
+  restore: (l: NavLocation) => void;
+  /** What each pane of the thread area has in front: the focus moving between them adds no entry. */
+  inView: InView;
+  /** Gives each entry one in the browser too. Off in the phone layout, which keeps entries for its own screens. */
+  inBrowser: boolean;
 }
 
-/**
- * Only the parts that are on screen count, so changing a hidden setting (e.g. the remembered settings tab while in a
- * thread) adds no entry. The Bots pages hide the thread entirely, so it isn't part of where they are:
- * opening one of their runs and going back lands on the page whatever thread was under it.
- */
-function visible(l: NavLocation): string {
-  const front = frontCover(l.view);
-  if (front?.kind === 'hub') return JSON.stringify({hub: front.hub});
-  // The Overview of every thread hides the thread the same way.
-  if (front?.kind === 'rail' && front.page === 'threads')
-    return JSON.stringify({threads: true});
-
-  const where = {
-    thread: l.thread,
-    overview: l.overview,
-    groupId: l.groupId,
-    board: l.board,
-  };
-
-  if (front?.kind === 'usage') return JSON.stringify({...where, usage: true});
-
-  // A project page stays where it is while settings is open over it.
-  const editor = coverOf(l.view, 'workspace')?.editor;
-
-  const page = editor
-    ? {editor}
-    : front?.kind === 'rail'
-      ? front.page === 'todos'
-        ? {todos: l.todosView ?? 'today'}
-        : front.page === 'memory'
-          ? {memory: l.memoryView}
-          : front.page === 'scratchpad'
-            ? {scratchpad: true}
-            : front.page === 'bots'
-              ? {bots: true}
-              : {settings: l.settingsTab, provider: l.settingsProvider}
-      : front?.kind === 'mod'
-        ? {mod: `${front.modId}:${front.pageId}`}
-        : {
-            tab: l.view.tab,
-            changes: l.view.page.kind === 'changes',
-            context: l.view.page.kind === 'context',
-          };
-
-  return JSON.stringify({...where, ...page});
+/** A location on its way to the screen. */
+interface Pending {
+  want: NavLocation;
+  /** Read from an address, which doesn't say everything a location does. */
+  read: boolean;
+  /** What the host was asked to open, and what was open then; null before it's asked. */
+  request: {from: NavPlace; to: NavPlace} | null;
 }
 
-/**
- * Whether a page that hides the thread entirely (a Bots page, the Overview of every thread) is what's on screen,
- * rather than a page over it. These come back over whatever thread is open.
- */
-export function isHubPage(l: NavLocation): boolean {
-  const front = frontCover(l.view);
+/** The place at an address, or null when there's none, or it names a tab or view the app doesn't have. */
+function readAddress(path: string, current: NavLocation): NavLocation | null {
+  const l = locationAt(path, current);
 
-  return (
-    front?.kind === 'hub' ||
-    (front?.kind === 'rail' && front.page === 'threads')
-  );
+  return l &&
+    SETTINGS_TABS.some(t => t.id === l.settingsTab) &&
+    isTodosView(l.todosView)
+    ? l
+    : null;
 }
 
 /**
  * Browser-style back and forward over `NavLocation`s. Every change of the visible location adds an entry; stepping
  * back or forward calls `restore` and adds nothing. Moving to another thread opens it first, then restores the rest
- * once it's shown, since opening a thread resets the page. Entries `exists` rejects (a deleted thread, a closed tab) are
- * skipped. `inView` is what each pane of the thread area has in front: the focus moving between them adds no entry.
+ * once it's shown, since opening a thread resets the page. Entries `exists` rejects are skipped.
+ *
+ * On the web the browser's own history follows along: its Back and Forward are these steps, its address is where the
+ * user is, and the app starts at the address it's opened with. The browser keeps its entries across a refresh while
+ * the ones here start over, so a step that isn't here any more is read from its address.
  */
-export function useNavHistory(
-  location: NavLocation,
-  exists: (l: NavLocation) => boolean,
-  restore: (l: NavLocation) => void,
-  inView: InView,
-) {
-  const [{stack, index}, setState] = useState<Steps<NavLocation>>({
+export function useNavHistory({
+  location,
+  moving,
+  exists,
+  restore,
+  inView,
+  inBrowser,
+}: NavOptions) {
+  const browser = inBrowser ? browserHistory() : null;
+  const [entered] = useState(() => browserHistory()?.step() ?? 0);
+  const [steps, setSteps] = useState<Steps<NavLocation>>({
     stack: [],
     index: -1,
+    first: entered,
   });
 
-  const pending = useRef<NavLocation | null>(null);
+  const {stack, index, first} = steps;
+
+  // The phone layout starts at its address too, though it keeps the entries itself.
+  const [start] = useState<Pending | null>(() => {
+    const path = browserHistory()?.path();
+    const want = path ? readAddress(path, location) : null;
+
+    return want && {want, read: true, request: null};
+  });
+
+  const pending = useRef(start);
+  const latest = useLatest(location);
   // What the panes had in front as of the last render, for what a change of tab did to them.
   const wasInView = useRef(inView);
   const key = visible(location);
+  const path = pathOf(location);
 
-  useEffect(() => {
-    const want = pending.current;
+  const show = useStableCallback((want: NavLocation, read: boolean) => {
+    const wait = pending.current;
 
-    if (want) {
-      // Still waiting for the thread, Overview, or Board to open.
-      if (
-        want.thread !== location.thread ||
-        want.overview !== location.overview ||
-        want.board !== location.board
-      )
-        return;
+    // One request at a time, as the host's answers say what's open and not what was asked. The last step wins.
+    if (wait?.request) {
+      pending.current = {...wait, want, read};
+
+      return;
+    }
+
+    const from = latest.current;
+    // A hub page covers whatever thread is open, so it comes back over the current one.
+    if (isHubPage(want) || sameNavPlace(want, from)) return restore(want);
+
+    const request = {from, to: want};
+    pending.current = {want, read, request};
+
+    openPlace(want).catch((err: unknown) => {
+      const now = pending.current;
+      if (now?.request !== request) return;
       pending.current = null;
+      if (now.want !== want) return show(now.want, now.read);
 
-      if (visible(want) !== key) {
+      // What's on screen takes over the entry of what couldn't be opened, and its address.
+      setSteps(s => stay(s, latest.current));
+      showNotice({
+        tone: 'error',
+        title: "Couldn't open this page",
+        lines: [ipcErrorMessage(err)],
+      });
+    });
+  });
+
+  // Before the browser paints, so starting at an address doesn't flash the page the app was last left on.
+  useLayoutEffect(() => {
+    if (moving) return;
+    const wait = pending.current;
+    if (wait?.request && sameNavPlace(wait.request.from, location)) return;
+    pending.current = null;
+
+    // Opened anywhere else than asked, the user went there meanwhile, and that counts as any other move.
+    if (wait && (!wait.request || sameNavPlace(wait.request.to, location))) {
+      if (!isHubPage(wait.want) && !sameNavPlace(wait.want, location)) {
+        show(wait.want, wait.read);
+
+        return;
+      }
+
+      // Read again now its thread is open, to keep what the address leaves out, such as the thread's tab.
+      const want = wait.read
+        ? (readAddress(pathOf(wait.want), location) ?? wait.want)
+        : wait.want;
+
+      if (wait.read) setSteps(s => stay(s, want));
+
+      if (visible(want) !== key || pathOf(want) !== path) {
         restore(want);
 
         return;
@@ -130,17 +159,22 @@ export function useNavHistory(
     }
 
     const was = wasInView.current;
-    setState(s => arrive(s, location, visible, was, inView));
-    // `key` is the location as far as history cares; restore is a fresh closure each render.
+    setSteps(s => arrive(s, location, visible, was, inView));
+    // `key` and `path` are the location as far as history cares; the functions are fresh closures each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, path, moving]);
 
   useEffect(() => {
     wasInView.current = inView;
   });
 
-  const onCurrent =
-    stack[index] !== undefined && visible(stack[index]!) === key;
+  const entry = stack[index];
+  const onCurrent = entry !== undefined && visible(entry) === key;
+
+  // Only once the entry is what's on screen: until then the address is that of a place still on its way.
+  useEffect(() => {
+    if (onCurrent) browser?.write(first + index, path);
+  }, [browser, onCurrent, first, index, path]);
 
   const find = (from: number, step: 1 | -1) => {
     for (let i = from; i >= 0 && i < stack.length; i += step)
@@ -149,50 +183,81 @@ export function useNavHistory(
     return -1;
   };
 
-  const backIndex = find(onCurrent ? index - 1 : index, -1);
-  const forwardIndex = find(index + 1, 1);
-
-  const go = (i: number) => {
-    if (i < 0) return;
-    const entry = stack[i]!;
-    // Unsaved workspace settings ask first; the step only counts once the user lets the page go.
-    if (leavesProject(location.view, entry.view) && leaveBlocked(() => go(i)))
-      return;
-    setState(s => ({...s, index: i}));
-
-    // A hub page covers whatever thread is open, so it comes back over the current one.
-    if (entry.thread && entry.thread !== location.thread && !isHubPage(entry)) {
-      pending.current = entry;
-      void host.openThread(entry.thread);
-
-      return;
-    }
-
-    if (
-      entry.overview &&
-      entry.overview !== location.overview &&
-      !isHubPage(entry)
-    ) {
-      pending.current = entry;
-      void host.openOverview(entry.overview);
-
-      return;
-    }
-
-    if (entry.board && entry.board !== location.board && !isHubPage(entry)) {
-      pending.current = entry;
-      void host.openBoard(entry.board);
-
-      return;
-    }
-
-    restore(entry);
+  /** Runs `then` once the browser is on `step`. */
+  const moveTo = (step: number, then: () => void) => {
+    if (browser) void browser.go(step).then(then);
+    else then();
   };
 
+  /** Whether unsaved workspace settings keep the user here; the step is taken once they let the page go. */
+  const held = (to: NavLocation, proceed: () => void) => {
+    if (!leavesProject(location.view, to.view) || !leaveBlocked(proceed))
+      return false;
+    void browser?.go(first + index);
+
+    return true;
+  };
+
+  const go = (i: number) => {
+    const to = stack[i];
+    if (!to || held(to, () => go(i))) return;
+
+    moveTo(first + i, () => {
+      setSteps(s => ({...s, index: i}));
+      show(to, false);
+    });
+  };
+
+  /** Goes to a step that isn't in the stack, by the location read from its address. */
+  const visit = (step: number, to: NavLocation) => {
+    if (held(to, () => visit(step, to))) return;
+
+    moveTo(step, () => {
+      setSteps(s => arriveAt(s, step, to));
+      show(to, true);
+    });
+  };
+
+  const onMove = useStableCallback((step: number | undefined) => {
+    if (!browser) return;
+    const now = first + index;
+    // A link within the page moves the browser without leaving the place.
+    if (step === now || (step === undefined && browser.path() === path)) return;
+    const i = step === undefined ? -1 : step - first;
+
+    if (stack[i]) {
+      const next = find(i, i < index ? -1 : 1);
+      if (next >= 0) go(next);
+      // Nothing left to show that way. Taking over the entry keeps the next press from ending up here again.
+      else setSteps(stay(steps, location, i));
+
+      return;
+    }
+
+    const to = readAddress(browser.path(), location);
+    // Entries the phone layout kept have no number. They're from before the ones here.
+    const at = step ?? now - 1;
+
+    // Steps between a thread's tabs share its address, and would look like a press that did nothing.
+    if (to && visible(to) === key && at > 0 && at < now) browser.back();
+    else visit(at, to ?? location);
+  });
+
+  useEffect(() => browser?.onMove(onMove), [browser, onMove]);
+
+  const backIndex = find(onCurrent ? index - 1 : index, -1);
+  const forwardIndex = find(index + 1, 1);
+  // The browser has more behind the first entry here, from before a refresh, unless the limit has dropped it since.
+  const earlier =
+    browser !== null && index === 0 && first > 0 && first <= entered;
+
   return {
-    canGoBack: backIndex >= 0,
+    canGoBack: backIndex >= 0 || earlier,
     canGoForward: forwardIndex >= 0,
-    back: () => go(backIndex),
+    back: () => {
+      if (backIndex >= 0) go(backIndex);
+      else if (earlier) browser.back();
+    },
     forward: () => go(forwardIndex),
   };
 }

@@ -27,6 +27,8 @@ import {
   useState,
 } from 'react';
 
+import {HOME} from '@/app/address';
+import {browserHistory} from '@/app/browser-history';
 import type {PanelTab} from '@/app/panel-state';
 import {ComposeIcon} from '@/components/icons';
 import {
@@ -120,6 +122,7 @@ export function MobileShell({
   onOpenSettings,
   onOpenUsage,
   onOpenPalette,
+  path,
   onLeaveCovers,
   onOpenConflicts,
   onReviewAll,
@@ -199,6 +202,8 @@ export function MobileShell({
   onOpenSettings: (tab?: SettingsTabId) => void;
   onOpenUsage: () => void;
   onOpenPalette: () => void;
+  /** The address of what the content screen shows. */
+  path: string;
   onLeaveCovers: () => void;
   onOpenConflicts?: (target: Place) => void;
   onOpenTerminal?: (target: Place) => void;
@@ -227,7 +232,15 @@ export function MobileShell({
   mainContent: ReactNode;
 }): ReactNode {
   const [tab, setTab] = useState<MobileTab>('inbox');
-  const [screen, setScreen] = useState<MobileScreen>('root');
+  // An address that names a place starts on it; the lists are at home.
+  const [screen, setScreen] = useState<MobileScreen>(() =>
+    (browserHistory()?.path() ?? HOME) === HOME ? 'root' : 'content',
+  );
+
+  useEffect(() => {
+    browserHistory()?.rename(screen === 'content' ? path : HOME);
+  }, [screen, path]);
+
   const [returnToProject, setReturnToProject] = useState(false);
   const [viewedProjectId, setViewedProjectId] = useState<string | null>(null);
   const [recentLimit, setRecentLimit] = useState(RECENT_PAGE);

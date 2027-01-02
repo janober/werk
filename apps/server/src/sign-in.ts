@@ -48,9 +48,14 @@ const s256 = (verifier: string) =>
 
 /** Where a client may ask to be sent back: this server's own pages, or a port on the same computer (desktop). */
 export function allowedRedirect(redirect: string): boolean {
-  if (redirect.startsWith('/') && !redirect.startsWith('//')) return true;
-
   try {
+    if (redirect.startsWith('/')) {
+      // Judged as the browser will read it: `/a/..//evil.example` and `/\evil.example` lead to another site.
+      const url = new URL(redirect, 'http://host');
+
+      return url.origin === 'http://host' && !url.pathname.startsWith('//');
+    }
+
     const url = new URL(redirect);
 
     return (

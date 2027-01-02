@@ -182,6 +182,21 @@ describe('telemetry scrubbing', () => {
     });
   });
 
+  it('drops the page address, which names threads and workspaces', () => {
+    assert.deepEqual(
+      scrubProperties({
+        $current_url: 'https://werk.example/thread/t1',
+        $pathname: '/thread/t1',
+        $referrer: 'https://werk.example/workspace/w1',
+        $session_entry_url: 'https://werk.example/thread/t1',
+        $session_entry_pathname: '/thread/t1',
+        $session_entry_referrer: 'https://werk.example/thread/t1',
+        $host: 'werk.example',
+      }),
+      {$host: 'werk.example'},
+    );
+  });
+
   it('scrubs Error message and stack without mutating the original error', () => {
     const original = new Error(
       'Failed reading /Users/alice/.env with sk-1234567890abcdefghij',

@@ -48,6 +48,13 @@ const FORBIDDEN_KEYS = new Set([
   '$ip',
   '$set',
   '$set_once',
+  // posthog-js adds these to every event. The web client's addresses name threads, workspaces and memory scopes.
+  '$current_url',
+  '$pathname',
+  '$referrer',
+  '$session_entry_url',
+  '$session_entry_pathname',
+  '$session_entry_referrer',
 ]);
 
 function isForbiddenKey(key: string): boolean {

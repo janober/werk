@@ -30,16 +30,15 @@ type SignInMode = 'pairing' | 'google' | 'local';
 
 // After a server rebuild, an already-open tab can request a retired hashed chunk (e.g. Monaco or xterm loaded via
 // React.lazy). Reload once so the browser fetches the new HTML and chunk manifest instead of crashing into a blank screen.
-const reloadKey = `${PRELOAD_RELOAD_KEY}:${location.pathname}`;
 window.addEventListener('vite:preloadError', event => {
-  if (sessionStorage.getItem(reloadKey)) return;
+  if (sessionStorage.getItem(PRELOAD_RELOAD_KEY)) return;
   event.preventDefault();
-  sessionStorage.setItem(reloadKey, '1');
+  sessionStorage.setItem(PRELOAD_RELOAD_KEY, '1');
   location.reload();
 });
 
 // Clear the guard only after the page has settled so a persistent broken chunk cannot cause a reload loop.
-window.setTimeout(() => sessionStorage.removeItem(reloadKey), 10_000);
+window.setTimeout(() => sessionStorage.removeItem(PRELOAD_RELOAD_KEY), 10_000);
 
 function readLegacyToken(): string | null {
   try {

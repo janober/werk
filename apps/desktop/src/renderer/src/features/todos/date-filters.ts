@@ -1,11 +1,14 @@
 import type {TodoItem} from '@n8n-werk/protocol/host-api/todos';
 
-export type TodoDateView =
-  | 'today'
-  | 'tomorrow'
-  | 'week'
-  | 'last-week'
-  | 'nodate';
+export const TODO_DATE_VIEWS = [
+  'today',
+  'tomorrow',
+  'week',
+  'last-week',
+  'nodate',
+] as const;
+
+export type TodoDateView = (typeof TODO_DATE_VIEWS)[number];
 
 const DAY_MS = 86_400_000;
 

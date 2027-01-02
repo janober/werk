@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {arrive, type Steps} from '../src/renderer/src/app/nav-history.ts';
+import {
+  arrive,
+  arriveAt,
+  stay,
+  type Steps,
+} from '../src/renderer/src/app/nav-history.ts';
 
 interface Place {
   thread: string;
@@ -21,6 +26,7 @@ const split = [null, 'term'];
 const onChat: Steps<Place> = {
   stack: [at('a', 'file'), at('b', null)],
   index: 1,
+  first: 0,
 };
 
 test('a new place is added after the one the user is on, and what was ahead goes', () => {
@@ -49,6 +55,7 @@ test('the focus moving between panes keeps what is ahead', () => {
   const back: Steps<Place> = {
     stack: [at('b', null), at('b', 'notes')],
     index: 0,
+    first: 0,
   };
 
   const next = arrive(back, at('b', 'term'), visible, split, split);
@@ -97,13 +104,59 @@ test('the same tab in another thread is another place', () => {
   assert.equal(next.stack.length, 3);
 });
 
-test('no more than a hundred places are kept', () => {
-  let steps: Steps<Place> = {stack: [], index: -1};
+test('no more places are kept than browsers keep entries', () => {
+  let steps: Steps<Place> = {stack: [], index: -1, first: 0};
 
   for (let i = 0; i < 120; i++)
     steps = arrive(steps, at(`t${i}`, null), visible, [null], [null]);
 
-  assert.equal(steps.stack.length, 100);
-  assert.equal(steps.index, 99);
-  assert.equal(steps.stack[0]!.thread, 't20');
+  assert.equal(steps.stack.length, 50);
+  assert.equal(steps.index, 49);
+  assert.equal(steps.stack[0]!.thread, 't70');
+  // The entries kept still have the numbers the browser knows them by.
+  assert.equal(steps.first, 70);
+});
+
+test('a new thread’s page gives its entry to the thread its first message starts', () => {
+  const draft = {thread: '', draft: 'w', view: {tab: null}};
+  const named = (l: Place & {draft?: string | null}) =>
+    JSON.stringify([l.thread, l.draft ?? null, l.view.tab]);
+
+  const steps = {stack: [at('a', null), draft], index: 1, first: 4};
+  const next = arrive(steps, at('b', null), named, [null], [null]);
+  assert.deepEqual(next, {
+    stack: [at('a', null), at('b', null)],
+    index: 1,
+    first: 4,
+  });
+});
+
+test('staying replaces the entry the user is on and keeps the others', () => {
+  const next = stay(onChat, at('c', null), 0);
+  assert.deepEqual(next.stack, [at('c', null), at('b', null)]);
+  assert.equal(next.index, 0);
+
+  const first = stay({stack: [], index: -1, first: 7}, at('a', null));
+  assert.deepEqual(first, {stack: [at('a', null)], index: 0, first: 7});
+});
+
+test('steps from before a refresh join the ones they are next to', () => {
+  const steps = {stack: [at('c', null)], index: 0, first: 5};
+
+  const back = arriveAt(steps, 4, at('b', null));
+  assert.deepEqual(back.stack, [at('b', null), at('c', null)]);
+  assert.deepEqual([back.index, back.first], [0, 4]);
+
+  const forward = arriveAt(steps, 6, at('d', null));
+  assert.deepEqual(forward.stack, [at('c', null), at('d', null)]);
+  assert.deepEqual([forward.index, forward.first], [1, 5]);
+});
+
+test('a jump further than that starts over, rather than leave a gap', () => {
+  const steps = {stack: [at('e', null)], index: 0, first: 5};
+  assert.deepEqual(arriveAt(steps, 2, at('b', null)), {
+    stack: [at('b', null)],
+    index: 0,
+    first: 2,
+  });
 });

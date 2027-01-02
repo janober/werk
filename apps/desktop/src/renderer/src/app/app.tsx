@@ -349,11 +349,13 @@ import {cn} from '@/lib/utils';
 import {useVimMode} from '@/lib/vim-mode';
 import {WebLinkContext} from '@/lib/web-link-context';
 
+import {pathOf} from './address';
 import {type AppActionId, appActions} from './app-actions';
 import {AppLoading} from './app-loading';
 import {AppRail, type RailView} from './app-rail';
 import {buildStripItems} from './build-strip-items';
 import {MainPage, type MainPageKind, NewArtifact} from './main-page';
+import {isHubPage, type NavLocation, sameNavPlace} from './nav-location';
 import type {PanelShortcut} from './panel-shortcut';
 import {
   BAR_POSITIONS,
@@ -393,11 +395,7 @@ import {useCloudProgress} from './use-cloud-progress';
 import {useItemsDerived} from './use-items-derived';
 import {useModThreadDraft} from './use-mod-thread-draft';
 import {useModUiEffects} from './use-mod-ui-effects';
-import {
-  isHubPage,
-  type NavLocation,
-  type useNavHistory,
-} from './use-nav-history';
+import type {NavOptions, useNavHistory} from './use-nav-history';
 import {useNextNeedy} from './use-next-needy';
 import {usePlace} from './use-place';
 import {useRightPanel} from './use-right-panel';
@@ -2098,34 +2096,52 @@ export function App() {
       dispatch({type: 'uncover', kind: 'workspace'});
   }, [workspace, editor, dispatch]);
 
+  // And a bot's settings when the bot is, which a link can still lead to.
+  const isBotGone = (id: string | null | undefined) =>
+    Boolean(id && botsView && !botsView.bots.some(b => b.id === id));
+
+  const editedBotGone = isBotGone(coverOf(view, 'hub')?.hub.id);
+  useEffect(() => {
+    if (editedBotGone) dispatch({type: 'uncover', kind: 'hub'});
+  }, [editedBotGone, dispatch]);
+
   const navHistoryRef = useRef<ReturnType<typeof useNavHistory> | null>(null);
   const activeEditorSelection = useActiveEditorSelection();
 
-  const navigation: Parameters<typeof useNavHistory> = [
-    {
-      thread: session?.threadId ?? null,
-      overview:
-        workspace?.overview && !session?.threadId
-          ? (workspace.activeWorkspaceId ?? null)
-          : null,
-      groupId: overviewOpen && groupPage ? overviewGroup.id : null,
-      board:
-        boardOn && workspace?.board && !session?.threadId
-          ? (workspace.activeWorkspaceId ?? null)
-          : null,
-      view,
-      settingsTab,
-      settingsProvider,
-      memoryView,
-      todosView: todos.view,
-    },
-    (l: NavLocation) => {
+  const here: NavLocation = {
+    thread: session?.threadId ?? null,
+    overview:
+      workspace?.overview && !session?.threadId
+        ? (workspace.activeWorkspaceId ?? null)
+        : null,
+    groupId: overviewOpen && groupPage ? overviewGroup.id : null,
+    // By the host's word even with the feature off, or opening it would be waited for without end.
+    board:
+      workspace?.board && !session?.threadId
+        ? (workspace.activeWorkspaceId ?? null)
+        : null,
+    draft:
+      !session?.threadId && !workspace?.overview && !workspace?.board
+        ? (workspace?.activeWorkspaceId ?? null)
+        : null,
+    view,
+    settingsTab,
+    settingsProvider,
+    memoryView,
+    todosView: todos.view,
+  };
+
+  const navigation: NavOptions = {
+    location: here,
+    // The host sends the workspace first, naming the thread whose session is still to come.
+    moving: (workspace?.activeThreadId ?? null) !== here.thread,
+    exists: l => {
       const tab = l.view.tab;
       const projectEditor = coverOf(l.view, 'workspace')?.editor;
 
-      // No thread (startup, a new unsaved thread) can't be reopened, so it's only reachable while still on none. The
-      // Bots pages don't need theirs: they come back over whatever thread is open. Overview and Board reopen while
-      // their project is there.
+      // Overview, Board and a new thread's page reopen while their project is there. Having none of them open, as before
+      // the first workspace, can't be reopened, so it's only reachable while that's still so. The Bots pages don't need
+      // theirs: they come back over whatever thread is open.
       return (
         (isHubPage(l) ||
           (l.overview
@@ -2140,12 +2156,12 @@ export function App() {
             : l.board
               ? boardOn &&
                 (workspace?.workspaces.some(p => p.id === l.board) ?? false)
-              : l.thread === null
-                ? !session?.threadId &&
-                  !workspace?.overview &&
-                  !(boardOn && workspace?.board)
-                : (workspace?.threads.some(t => t.id === l.thread) ??
-                  false))) &&
+              : l.draft
+                ? (workspace?.workspaces.some(p => p.id === l.draft) ?? false)
+                : l.thread
+                  ? (workspace?.threads.some(t => t.id === l.thread) ?? false)
+                  : sameNavPlace(l, here))) &&
+        !isBotGone(coverOf(l.view, 'hub')?.hub.id) &&
         (tab === null || l.thread !== session?.threadId || tabs.tabOpen(tab)) &&
         (!projectEditor?.workspaceId ||
           (workspace?.workspaces.some(
@@ -2154,14 +2170,14 @@ export function App() {
             false))
       );
     },
-    (l: NavLocation) => {
+    restore: l => {
       if (l.overview && !isHubPage(l))
         restoreGroupPage(l.overview, projectsOn ? l.groupId : null);
       setSettingsTab(l.settingsTab as SettingsTabId);
       setSettingsProvider(l.settingsProvider);
       setUpdatesSource('settings');
       setMemoryView(l.memoryView as MemoryView);
-      if (l.todosView) todos.setView(l.todosView as TodosView);
+      todos.setView(l.todosView as TodosView);
       const tab = l.view.tab && tabs.tabOpen(l.view.tab) ? l.view.tab : null;
       if (coverOf(l.view, 'rail')?.page === 'bots') column.openBots();
       if (coverOf(l.view, 'rail')?.page === 'threads') column.openHome();
@@ -2170,8 +2186,9 @@ export function App() {
       if (l.view.page.kind === 'changes' || l.view.under?.kind === 'changes')
         showPanelForReview();
     },
-    panes.panes.map(p => (p.front === CHAT ? null : p.front)),
-  ];
+    inView: panes.panes.map(p => (p.front === CHAT ? null : p.front)),
+    inBrowser: !isMobile,
+  };
 
   // Cmd+P opens a file by name, whenever a project is open.
   const canQuickOpen = Boolean(explorerKey);
@@ -8345,6 +8362,7 @@ export function App() {
                       dispatch({type: 'cover', cover: {kind: 'usage'}})
                     }
                     onOpenPalette={() => palette.current?.open()}
+                    path={pathOf(here)}
                     onLeaveCovers={() => {
                       dispatch({type: 'leave'});
                       if (showingChanges) closePage('changes');
@@ -9018,7 +9036,7 @@ export function App() {
     <ModUiContext.Provider value={modUiValue}>
       <WebLinkContext.Provider value={openWebLink}>
         <McpIconsContext.Provider value={mcpIcons}>
-          <Navigation params={navigation} historyRef={navHistoryRef}>
+          <Navigation options={navigation} historyRef={navHistoryRef}>
             <PaneDragProvider enabled={stripsShown && !isMobile}>
               {shell}
             </PaneDragProvider>

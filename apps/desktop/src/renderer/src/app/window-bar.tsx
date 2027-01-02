@@ -36,7 +36,7 @@ import {cn} from '@/lib/utils';
 
 import {panelShortcutLabel} from './panel-shortcut';
 import type {PanelDock} from './panel-state';
-import {useNavHistory} from './use-nav-history';
+import {type NavOptions, useNavHistory} from './use-nav-history';
 
 const PANEL_ICON = {
   right: SidebarIcon,
@@ -47,15 +47,15 @@ const PANEL_ICON = {
 const History = createContext<ReturnType<typeof useNavHistory> | null>(null);
 
 export function Navigation({
-  params,
+  options,
   historyRef,
   children,
 }: {
-  params: Parameters<typeof useNavHistory>;
+  options: NavOptions;
   historyRef?: RefObject<ReturnType<typeof useNavHistory> | null>;
   children: ReactNode;
 }): ReactNode {
-  const history = useNavHistory(...params);
+  const history = useNavHistory(options);
   const latest = useLatest(history);
   useEffect(() => {
     if (historyRef) historyRef.current = history;

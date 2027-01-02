@@ -16,6 +16,7 @@ import {loadViewState} from '@/lib/view-state';
 
 import {App} from './app/app';
 import {AppErrorBoundary, StartupError} from './app/app-error-boundary';
+import {openAddress} from './app/open-place';
 
 import './styles/index.css';
 
@@ -68,7 +69,7 @@ let startupError: Error | null = null;
 
 try {
   // Drafts and where each place was left come from the host, and the app reads them as it renders.
-  await loadViewState();
+  await Promise.all([loadViewState(), openAddress()]);
 } catch (err) {
   console.error("Couldn't connect to host on startup:", err);
   telemetry.captureError(err, {error_source: 'startup', handled: true});
