@@ -96,7 +96,7 @@ const sendKeyOptions = (touch: boolean) => {
       value: 'mod-enter',
       label: touch ? 'Send button' : modLabel,
       description: touch
-        ? `Tap Send or press ${modLabel} to send, Enter for a new line.`
+        ? 'Tap Send to send, Enter for a new line.'
         : `Press ${modLabel} to send, Enter for a new line.`,
       icon: touch ? <ArrowUpIcon size={12} /> : <CommandIcon size={12} />,
     },
